@@ -50,6 +50,18 @@ SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
   `extendpath` in the referenced paths, making the collection file unusable
   in ParaView/VisIt.
 
+- Fix periodic `YaspGrid` (#195). The overlap of a periodic `YaspGrid` contains copies of
+  the entities at the opposite side of the domain, also on a single process. The geometry of
+  such a copy is no longer moved back into the domain (this was changed in 2.5); it is the
+  translated geometry of the original, consistently for all codimensions and intersections.
+  Copies have their own index, but share the (local and global) id of the original, as
+  documented. Before, ids of copies differed, and coordinates in the lower overlap led to an
+  exception in the construction of the id.
+
+- Fix `YaspGrid` with overlap 0: entities on the lower domain boundary are interior entities
+  (not border entities), border entities are part of the overlap partition, and periodic
+  directions do not contribute boundary segments.
+
 # Release 2.11
 
 - The grid concepts are now able to check grids that have entity types disabled.
