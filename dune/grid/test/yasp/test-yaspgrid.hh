@@ -239,6 +239,10 @@ void check_yasp(std::string testID, Dune::YaspGrid<dim,CC>* grid, const Map& per
 
     // check communication correctness
     Dune::GridCheck::check_communication_correctness(leafView, leafInfo);
+
+    // check the partition types before checkAdaptRefinement, which refines the
+    // grid twice (in 3d the grid then has 64 times as many cells)
+    checkPartitionType( leafView, leafInfo );
   }
 
   // check geometry lifetime
@@ -249,9 +253,6 @@ void check_yasp(std::string testID, Dune::YaspGrid<dim,CC>* grid, const Map& per
   checkIntersectionIterator(*grid);
   // check grid adaptation interface
   checkAdaptRefinement(*grid);
-  // a new info: the grid may have changed since leafInfo was built
-  checkPartitionType( grid->leafGridView(),
-                      Dune::GridCheck::makePeriodicInfo(grid->leafGridView(), periodicMap) );
 
   std::ofstream file;
   std::ostringstream filename;
