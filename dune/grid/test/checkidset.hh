@@ -76,10 +76,28 @@ namespace Dune
 
   /** \brief Check that ids identify entities
    *
-   * Two entities with the same id must have the same center, up to the
-   * periodic map. Conversely, a periodic copy must have the same id as all
-   * other entities on the same level whose centers are mapped to the same
-   * point (this part is only active for a non-trivial periodic map).
+   * The entities of all codimensions (with Capabilities::hasEntity) of all
+   * level grid views are checked, including ghost entities:
+   * - Two entities with the same id (on any level) must have the same center,
+   *   up to the periodic map.
+   * - Conversely, periodic copies must have the same id: two entities on the
+   *   same level with the same codimension, geometry type, and mapped center
+   *   must have the same id if one of them is moved by the map (see
+   *   GridCheck::isPeriodicCopy()). This part is only active for a non-trivial
+   *   periodic map, and only sees local coincidences, i.e. copies stored on
+   *   this process; copies on other processes are checked by
+   *   check_communication_correctness().
+   * - subEntity().id() and subId() return the same id.
+   *
+   * \tparam Grid   the grid type
+   * \tparam IdSet  the type of the id set
+   *
+   * \param grid        the grid to check
+   * \param idSet       the id set of grid to check (e.g. the local or global id set)
+   * \param periodicMap maps each coordinate to its representative in the periodic
+   *                    unit cell, see dune/grid/test/periodicmap.hh
+   *
+   * \throws GridError (DUNE_THROW) if a check fails
    */
   template <class Grid, class IdSet>
   void checkInjectivity(const Grid& grid, const IdSet& idSet,
@@ -175,8 +193,17 @@ namespace Dune
 
   /** \brief Run all available tests for a given IdSet
    *
+   * Calls checkIdType() and checkInjectivity().
+   *
+   * \tparam Grid   the grid type
+   * \tparam IdSet  the type of the id set
+   *
+   * \param grid        the grid to check
+   * \param idSet       the id set of grid to check (e.g. the local or global id set)
    * \param periodicMap maps each coordinate to its representative in the periodic
    *                    unit cell, see dune/grid/test/periodicmap.hh
+   *
+   * \throws GridError (DUNE_THROW) if a check fails
    */
   template <class Grid, class IdSet>
   void checkIdSet ( const Grid &grid, const IdSet& idSet,

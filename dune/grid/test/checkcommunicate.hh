@@ -576,6 +576,24 @@ public:
 
 /** \brief check the communication of a leaf (level < 0) or level grid view
  *
+ * For each codimension the grid can communicate (Capabilities::canCommunicate),
+ * a function (periodic w.r.t. the periodic map) is evaluated on the upwind
+ * subentities of the elements and communicated, together with the mapped
+ * corners, over the InteriorBorder_All_Interface (forward and backward).
+ * Afterwards, every entity must carry the correct value, and the received
+ * mapped corners must equal the own mapped corners. The check for codim 0 is
+ * skipped if the grid view has neither overlap nor ghost elements.
+ *
+ * Failures are only reported on std::cerr (details on sout); nothing is
+ * thrown, and apart from the asserts of ExampleDataHandle nothing aborts.
+ *
+ * \tparam Grid          the grid type
+ * \tparam OutputStream  type of the stream for diagnostic messages
+ *
+ * \param grid        the grid to check
+ * \param level       the level of the level grid view to check, or a negative
+ *                    number for the leaf grid view
+ * \param sout        stream for diagnostic messages
  * \param periodicMap maps each coordinate to its representative in the periodic
  *                    unit cell, see dune/grid/test/periodicmap.hh
  */

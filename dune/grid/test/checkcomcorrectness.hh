@@ -482,6 +482,32 @@ namespace Dune {
 
       /** \brief Check the correctness of the communication on a grid view, starting with codim 0
        *
+       * For each codimension for which the grid has entities
+       * (Capabilities::hasEntity):
+       * - communicating entities have the same global id (IdVerifyingDataHandle,
+       *   InteriorBorder_All_Interface, forward and backward); in parallel this
+       *   includes periodic copies whose original is stored on another process,
+       * - the communication over the InteriorBorder_InteriorBorder_Interface and
+       *   the All_All_Interface is symmetric (as many reads as writes, forward
+       *   as backward; only checked if this process has border entities),
+       * - with 2 processes, the number of writes over the
+       *   InteriorBorder_InteriorBorder_Interface equals the number of border
+       *   entities; this check is skipped if this process has local
+       *   coincidences (see PeriodicIdentification::hasCoincidences()),
+       * - only entities of the allowed partition types send and receive, and
+       *   the received center equals the own center up to the periodic map
+       *   (CommunicationTestDataHandle, InteriorBorder_All_Interface forward and
+       *   backward, InteriorBorder_InteriorBorder_Interface forward),
+       * - over the InteriorBorder_InteriorBorder_Interface, border entities are
+       *   written and read equally often (at least once), other entities not at all.
+       *
+       * Failures abort by assert (no effect with NDEBUG); the failures of
+       * CommunicationTestDataHandle print the collected debug output first, an
+       * id mismatch is printed on std::cerr.
+       *
+       * \tparam GV         the grid view type
+       *
+       * \param gv          the grid view to check
        * \param periodicMap maps each coordinate to its representative in the periodic
        *                    unit cell, see dune/grid/test/periodicmap.hh
        */

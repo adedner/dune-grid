@@ -438,11 +438,25 @@ private:
 /** \brief check the partition types of the periodic copies of an entity on this process
  *
  * An interior entity is owned by this process and does not lie on a process
- * boundary. Hence, all its periodic copies on this process are overlap, front,
- * or ghost entities. A border entity can have border copies, e.g., the
- * vertices on opposite sides of a periodic domain.
+ * boundary. Hence, all its periodic copies on this process are overlap or
+ * front entities (ghosts are never grouped with other entities, see
+ * GridCheck::PeriodicIdentification). A border entity can have border copies,
+ * e.g., the vertices on opposite sides of a periodic domain. Checked is: each
+ * class of copies has at most one interior entity, and no border entity if it
+ * has an interior one.
  *
- * Only local coincidences are checked; copies on other processes are not visible here.
+ * Only local coincidences are checked; copies on other processes are not
+ * visible here. A codimension without local coincidences is not checked
+ * further; codimensions without entities (Capabilities::hasEntity) are
+ * skipped.
+ *
+ * \tparam GridView   the grid view type
+ *
+ * \param gridView    the grid view to check
+ * \param periodicMap maps each coordinate to its representative in the periodic
+ *                    unit cell, see dune/grid/test/periodicmap.hh
+ *
+ * \throws Dune::GridError (DUNE_THROW) if a check fails
  */
 template< class GridView >
 inline void checkPeriodicPartitionTypes ( const GridView &gridView,
@@ -482,6 +496,18 @@ inline void checkPeriodicPartitionTypes ( const GridView &gridView,
 
 /** \brief check the partition types and the communication interfaces of a grid view
  *
+ * Checks the partition types of the periodic copies on this process
+ * (checkPeriodicPartitionTypes(), throws Dune::GridError on failure), the
+ * partition iterators (all partitions except All_Partition) against the partition types of the
+ * subentities of all elements (CheckPartitionType), and which entities send
+ * and receive data in the communication interfaces (CheckPartitionDataHandle).
+ * The periodic map only affects the check of the periodic copies. The other
+ * failures are only printed (on std::cerr or std::cout), nothing is thrown.
+ * This function is not called by gridcheck().
+ *
+ * \tparam GridView   the grid view type
+ *
+ * \param gridView    the grid view to check
  * \param periodicMap maps each coordinate to its representative in the periodic
  *                    unit cell, see dune/grid/test/periodicmap.hh
  */

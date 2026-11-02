@@ -178,6 +178,20 @@ inline void CheckCodimIterators< GridView, codim, true >
 
 /** \brief check the codim iterators of a grid view
  *
+ * For each codimension 1, ..., dimension with entity iterators
+ * (Capabilities::hasEntityIterator; otherwise a warning is printed):
+ * - each entity (identified by geometry type and index) is visited once,
+ * - each local id is visited once for each periodic copy of the entity on
+ *   this process (see GridCheck::PeriodicIdentification),
+ * - the iterator fulfills the forward iterator concept.
+ *
+ * Failures of the first two checks are printed on std::cerr and asserted
+ * (no effect with NDEBUG); a failure of the forward iterator concept throws
+ * a Dune::Exception (DUNE_THROW). This function is not called by gridcheck().
+ *
+ * \tparam GridView   the grid view type
+ *
+ * \param gridView    the grid view to check
  * \param periodicMap maps each coordinate to its representative in the periodic
  *                    unit cell, see dune/grid/test/periodicmap.hh
  */

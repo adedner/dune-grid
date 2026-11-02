@@ -805,6 +805,28 @@ namespace Dune
 
   /** \brief check the index set of a grid view
    *
+   * Among other checks, for each codimension with entity iterators
+   * (Capabilities::hasEntityIterator):
+   * - the indices of the subentities of the elements of each geometry type
+   *   are 0, ..., size(type)-1,
+   * - the entities with the same local id are exactly the periodic copies of
+   *   one entity on this process (one class of
+   *   GridCheck::PeriodicIdentification); ghost entities are skipped,
+   * - a mismatch between the number of entities visited by the codim iterator
+   *   and the size of the index set (also after accounting for the periodic
+   *   copies) is only reported as a warning.
+   *
+   * Failures are reported by a mix of DUNE_THROW(GridError), messages on
+   * std::cerr followed by an assert (no effect with NDEBUG), and warnings.
+   *
+   * \tparam Grid          the grid type
+   * \tparam GridView      the grid view type
+   * \tparam OutputStream  type of the stream for status messages
+   *
+   * \param grid        the grid the grid view belongs to
+   * \param view        the grid view whose index set is checked
+   * \param sout        stream for status (non-error) messages
+   * \param levelIndex  whether view is a level grid view (true) or the leaf grid view (false)
    * \param periodicMap maps each coordinate to its representative in the periodic
    *                    unit cell, see dune/grid/test/periodicmap.hh; periodic copies
    *                    of an entity have different indices but the same id
