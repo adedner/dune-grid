@@ -6,7 +6,9 @@
 #define DUNE_GRID_COMMON_ENTITY_HH
 
 #include <type_traits>
+#include <utility>
 
+#include <dune/common/hybridutilities.hh>
 #include <dune/common/iteratorrange.hh>
 #include <dune/common/typetraits.hh>
 
@@ -14,6 +16,7 @@
 #include <dune/geometry/referenceelements.hh>
 
 #include "grid.hh"
+#include "capabilities.hh"
 #include "rangegenerators.hh"
 
 namespace Dune
@@ -311,6 +314,16 @@ namespace Dune
 
     //! @copydoc Dune::Entity::partitionType()
     PartitionType partitionType () const { return realEntity.partitionType(); }
+
+    /** \brief Return the partition type of the i'th subentity of codimension `codim`.
+     * \param i Local subentity index, with `0 <= i < subEntities(codim)`.
+     * \param codim Codimension with respect to the grid, with `0 <= codim <= dim`.
+     * For `codim == 0`, the result is the partition type of this element.
+     */
+    PartitionType partitionType (int i, unsigned int codim) const
+    {
+      return realEntity.partitionType(i, codim);
+    }
 
     //! @copydoc Dune::Entity::geometry()
     Geometry geometry () const { return realEntity.geometry(); }
@@ -662,6 +675,28 @@ namespace Dune
           return true;
 
       return false;
+    }
+
+    /**\brief Returns the partition type of the i'th subEntity of codimension `codim`
+     *
+     * Implementations defining `partitionType()` must make this overload visible
+     * with `using EntityDefaultImplementation<0,dim,GridImp,EntityImp>::partitionType;`
+     * unless they provide their own implementation.
+     * Requests for codimensions without entities throw NotImplemented.
+     */
+    PartitionType partitionType (int i, unsigned int codim) const
+    {
+      return Dune::Hybrid::switchCases(std::make_index_sequence<dim+1>{}, codim,
+      [&](auto cd) -> PartitionType {
+          if constexpr (Capabilities::hasEntity<GridImp, cd>::v)
+            return asImp().template subEntity<cd>(i).partitionType();
+          else
+            DUNE_THROW(NotImplemented, "Grid has no entities of codimension " << cd);
+      },
+      [&] {
+          DUNE_THROW(Dune::Exception, "Invalid codimension codim=" << codim);
+          return PartitionType{};
+      });
     }
 
   private:
