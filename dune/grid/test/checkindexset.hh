@@ -11,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,7 @@
 #include <dune/grid/common/partitionset.hh>
 #include <dune/grid/common/rangegenerators.hh>
 #include <dune/grid/test/coordinatetolerance.hh>
+#include <dune/grid/test/periodicmap.hh>
 
 /** @file
    @author Robert Kloefkorn
@@ -393,9 +395,24 @@ namespace Dune
 
 
   // check some functionality of grid
-  template< int codim, class Grid, class GridView, class OutputStream >
+  /** \brief check the index set of a grid view for the entities of one codimension, see checkIndexSet()
+   *
+   * \tparam codim      the codimension of the entities to check
+   *
+   * \param grid        the grid the grid view belongs to
+   * \param view        the grid view whose index set is checked
+   * \param sout        stream for status (non-error) messages
+   * \param levelIndex  whether view is a level grid view (true) or the leaf grid view (false)
+   * \param info        the periodic information of view, GridCheck::PeriodicInfo<GridView>
+   *                    or GridCheck::IdentityPeriodicInfo; the classes of periodic
+   *                    copies of codim are taken from it; the entities with the
+   *                    same local id must be the periodic copies of one entity
+   */
+  template< int codim, class Grid, class GridView, class OutputStream,
+            class Info = GridCheck::IdentityPeriodicInfo >
   void checkIndexSetForCodim ( const Grid &grid, const GridView &view,
-                               OutputStream &sout, bool levelIndex )
+                               OutputStream &sout, bool levelIndex,
+                               const Info &info = {} )
   {
     constexpr static int dim = Grid :: dimension;
     constexpr static int dimworld = Grid :: dimensionworld;
@@ -493,6 +510,30 @@ namespace Dune
       if( itC == enditC )
         return;
 
+      // periodic copies of an entity are different entities (with different
+      // indices) that share the same id; group the entities by id
+      const auto &periodic = info.identification( codim );
+      using Key = GridCheck::EntityKey< GridView >;
+      std::set< Key > keys;
+      std::map< IdType, std::vector< Key > > keysOfId;
+
+      // center and partition type of the entity with the given key, for error messages
+      auto describe = [ & ] ( const Key &key )
+      {
+        std::ostringstream description;
+        for( const auto &element : elements( view ) )
+          for( unsigned int i = 0; i < element.subEntities( codim ); ++i )
+            if( GridCheck::subEntityKey( lset, element, i, codim ) == key )
+            {
+              const auto subEntity = element.template subEntity< codim >( i );
+              description << "index " << key.second << " at " << subEntity.geometry().center()
+                          << " (" << subEntity.partitionType() << ")";
+              return description.str();
+            }
+        description << "index " << key.second;
+        return description.str();
+      };
+
       const auto &localIdSet = grid.localIdSet();
       for( ; itC != enditC; ++itC )
       {
@@ -505,15 +546,62 @@ namespace Dune
         const int subcount = entity.subEntities(codim);
         for( int i = 0; i < subcount; ++i )
         {
-          const auto id = localIdSet.id( entity.template subEntity< codim >( i ) );
+          const auto subEntity = entity.template subEntity< codim >( i );
+          const auto id = localIdSet.id( subEntity );
           entityfound.insert( id );
+          const Key key = GridCheck::subEntityKey( lset, entity, i, codim );
+          // ghosts are virtual copies of entities of other processes with less
+          // consistency requirements (e.g., ALUGrid may store the same remote
+          // element several times as ghost, with different indices and ids);
+          // they are skipped in the check of ids against periodic copies
+          if( keys.insert( key ).second && (subEntity.partitionType() != GhostEntity) )
+            keysOfId[ id ].push_back( key );
         }
       }
 
-      if( (size_t)gridsize != entityfound.size() )
+      // the indices of the subentities of the elements are 0, ..., size-1 for each geometry type
+      // (the number of entities visited by the codim iterator is compared to the size above)
+      for( const auto &type : lset.types( codim ) )
+      {
+        const std::size_t typeIndex = GlobalGeometryTypeIndex::index( type );
+        const std::size_t count = std::count_if( keys.begin(), keys.end(),
+                                                 [ typeIndex ] ( const Key &key ) { return key.first == typeIndex; } );
+        const bool inRange = std::all_of( keys.begin(), keys.end(), [ & ] ( const Key &key )
+                                          { return (key.first != typeIndex) || (std::size_t( key.second ) < std::size_t( lset.size( type ) )); } );
+        if( (count != (size_t)lset.size( type )) || !inRange )
+        {
+          std::cerr << "Error: the indices of the " << count << " entities of type " << type
+                    << " are not 0, ..., " << lset.size( type )-1 << " [codim " << codim << "]" << std::endl;
+          assert( false );
+        }
+      }
+
+      // the entities with the same id are exactly the periodic copies of one entity
+      std::size_t copies = 0;
+      for( const auto &[ id, idKeys ] : keysOfId )
+      {
+        const auto c = periodic.classOf( idKeys.front() );
+        const bool sameClass = std::all_of( idKeys.begin(), idKeys.end(),
+                                            [ & ] ( const Key &key ) { return periodic.classOf( key ) == c; } );
+        if( !sameClass || (idKeys.size() != periodic.members( c ).size()) )
+        {
+          std::cerr << "Error: the " << idKeys.size() << " entities with id " << id
+                    << " are not the " << periodic.members( c ).size() << " periodic copies of one entity"
+                    << " [codim " << codim << "]" << std::endl;
+          for( const auto &key : periodic.members( c ) )
+            std::cerr << "  periodic copy: " << describe( key ) << std::endl;
+          for( const auto &key : idKeys )
+            std::cerr << "  entity with this id: " << describe( key ) << std::endl;
+          assert( false );
+        }
+        copies += idKeys.size() - 1;
+      }
+
+      if( (size_t)gridsize != entityfound.size() + copies )
       {
         std::cerr << "Warning: gridsize = " << gridsize << " entities"
                   << ", set of entities = " << entityfound.size()
+                  << ", periodic copies = " << copies
                   << " [codim " << codim << "]" << std::endl;
       }
 
@@ -726,17 +814,61 @@ namespace Dune
     }
   }
 
-  template< class Grid, class GridView, class OutputStream >
+  /** \brief check the index set of a grid view
+   *
+   * Among other checks, for each codimension with entity iterators
+   * (Capabilities::hasEntityIterator):
+   * - the indices of the subentities of the elements of each geometry type
+   *   are 0, ..., size(type)-1,
+   * - the entities with the same local id are exactly the periodic copies of
+   *   one entity on this process (one class of
+   *   GridCheck::PeriodicIdentification); ghost entities are skipped,
+   * - a mismatch between the number of entities visited by the codim iterator
+   *   and the size of the index set (also after accounting for the periodic
+   *   copies) is only reported as a warning.
+   *
+   * Failures are reported by a mix of DUNE_THROW(GridError), messages on
+   * std::cerr followed by an assert (no effect with NDEBUG), and warnings.
+   *
+   * With the default info (GridCheck::IdentityPeriodicInfo, a non-periodic
+   * grid) no classes of periodic copies are built: every entity is its own
+   * class, i.e. the entities with the same local id must be a single entity.
+   *
+   * \tparam Grid          the grid type
+   * \tparam GridView      the grid view type
+   * \tparam OutputStream  type of the stream for status messages
+   * \tparam Info          GridCheck::PeriodicInfo<GridView> or GridCheck::IdentityPeriodicInfo
+   *
+   * \param grid        the grid the grid view belongs to
+   * \param view        the grid view whose index set is checked
+   * \param sout        stream for status (non-error) messages
+   * \param levelIndex  whether view is a level grid view (true) or the leaf grid view (false)
+   * \param info        the periodic information of view, see dune/grid/test/periodicmap.hh;
+   *                    periodic copies of an entity have different indices but the
+   *                    same id. The classes of periodic copies are taken from it,
+   *                    so that other checks of the same grid view can share them.
+   *
+   * \pre A PeriodicInfo must have been built for view (asserted, see
+   *      GridCheck::PeriodicInfo::belongsTo()) and must describe its current
+   *      state (no adaptation or load balancing since it was built).
+   */
+  template< class Grid, class GridView, class OutputStream,
+            class Info = GridCheck::IdentityPeriodicInfo >
   void checkIndexSet ( const Grid &grid, const GridView &view,
-                       OutputStream &sout,  bool levelIndex = false )
+                       OutputStream &sout,  bool levelIndex = false,
+                       const Info &info = {} )
   {
+    static_assert( GridCheck::isPeriodicInfoFor< Info, GridView >,
+                   "checkIndexSet: pass a GridCheck::PeriodicInfo<GridView> or a GridCheck::IdentityPeriodicInfo"
+                   " (not a PeriodicMap; construct a PeriodicInfo(view, periodicMap))" );
+    assert( info.belongsTo( view ) );
     checkIndexSetSizeOfUnusedTypes< Grid >( view );
 
     Hybrid::forEach( std::make_index_sequence< Grid :: dimension+1 >{},
       [ & ]( auto codim )
     {
       if constexpr (Capabilities :: hasEntityIterator< Grid, codim>::v)
-        checkIndexSetForCodim< codim >( grid, view, sout, levelIndex );
+        checkIndexSetForCodim< codim >( grid, view, sout, levelIndex, info );
       else
         derr << "WARNING: Entities for codim " << int(codim)
              << " are not being tested!" << std::endl;

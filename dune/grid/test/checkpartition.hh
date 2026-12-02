@@ -6,20 +6,29 @@
 #ifndef DUNE_GRID_TEST_CHECKPARTITION_HH
 #define DUNE_GRID_TEST_CHECKPARTITION_HH
 
+#include <cassert>
 #include <cstddef>
 
 #include <bitset>
 #include <set>
 #include <map>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 
+#include <dune/common/exceptions.hh>
 #include <dune/common/hybridutilities.hh>
 #include <dune/common/typetraits.hh>
 
+#include <dune/geometry/type.hh>
+#include <dune/geometry/typeindex.hh>
+
 #include <dune/grid/common/capabilities.hh>
 #include <dune/grid/common/datahandleif.hh>
+#include <dune/grid/common/exceptions.hh>
 #include <dune/grid/common/gridenums.hh>
 #include <dune/grid/utility/entitycommhelper.hh>
+#include <dune/grid/test/periodicmap.hh>
 
 template< Dune::PartitionIteratorType pitype >
 struct PartitionFilter;
@@ -113,6 +122,12 @@ public:
 };
 
 
+/** \brief check the codim partition iterator for pitype against the partition types of the subentities of all elements
+ *
+ *  Entities are keyed by (global geometry type index, index) instead of by
+ *  their id: periodic copies of an entity are different entities of the grid
+ *  view with the same id, and the index is unique only within a geometry type.
+ */
 template< class GridView, Dune::PartitionIteratorType pitype >
 template< int codim >
 struct CheckPartitionType< GridView, pitype >::CheckCodim
@@ -124,7 +139,14 @@ struct CheckPartitionType< GridView, pitype >::CheckCodim
     typedef typename GridView::template Codim< codim >::template Partition< pitype >::Iterator Iterator;
     typedef typename GridView::template Codim< 0 >::template Partition< Dune::All_Partition >::Iterator AllIterator;
 
-    typedef std::map< typename IdSet::IdType, Dune::PartitionType > Map;
+    // entities are identified by geometry type and index, as periodic copies
+    // of an entity are different entities, but share the same id
+    const auto &indexSet = gridView.indexSet();
+    // (the type is stored as GlobalGeometryTypeIndex, std::pair would compare
+    // GeometryTypes by their exact topology id)
+    typedef std::pair< std::size_t, typename GridView::IndexSet::IndexType > Key;
+
+    typedef std::map< Key, Dune::PartitionType > Map;
     typedef typename Map::iterator MapIterator;
     Map map;
 
@@ -139,7 +161,7 @@ struct CheckPartitionType< GridView, pitype >::CheckCodim
                     << " visited entity " << idSet.id( *it )
                     << " with partition type " << pt << "." << std::endl;
         }
-        map[ idSet.id( *it ) ] = pt;
+        map[ Key( Dune::GlobalGeometryTypeIndex::index( it->type() ), indexSet.index( *it ) ) ] = pt;
       }
 
       const AllIterator allEnd = gridView.template end< 0, Dune::All_Partition >();
@@ -149,7 +171,8 @@ struct CheckPartitionType< GridView, pitype >::CheckCodim
         const int subEntities = it->subEntities(codim);
         for( int i = 0; i < subEntities; ++i )
         {
-          Dune::PartitionType pt = it->template subEntity< codim >( i ).partitionType();
+          const auto subEntity = it->template subEntity< codim >( i );
+          Dune::PartitionType pt = subEntity.partitionType();
           if( !possibleSubPartitionType( ept, pt ) )
           {
             std::cerr << "Error: Codim " << codim << " entity " << idSet.subId( *it, i, codim )
@@ -157,7 +180,8 @@ struct CheckPartitionType< GridView, pitype >::CheckCodim
                       << idSet.id( *it ) << " with partition type " << ept << "." << std::endl;
           }
 
-          const MapIterator mapIt = map.find( idSet.subId( *it, i, codim ) );
+          const MapIterator mapIt = map.find( Key( Dune::GlobalGeometryTypeIndex::index( subEntity.type() ),
+                                                   indexSet.subIndex( *it, i, codim ) ) );
           if( mapIt == map.end() )
           {
             if( PartitionFilter< pitype >::contains( pt ) )
@@ -204,6 +228,14 @@ struct CheckPartitionType< GridView, pitype >::CheckCodim
 
 
 
+/** \brief data handle checking which entities send and receive data in the communication interface iftype
+ *
+ *  Entities are keyed by (codim, global geometry type index, index) instead
+ *  of by their id: periodic copies of an entity are different entities of the
+ *  grid view with the same id, and the destructor checks for each non-interior
+ *  element separately whether it sent and received data as required by iftype.
+ *  Errors are only printed (on std::cout and std::cerr), nothing is thrown.
+ */
 template< class GridView, Dune::InterfaceType iftype  >
 class CheckPartitionDataHandle
   : public Dune::CommDataHandleIF< CheckPartitionDataHandle< GridView, iftype >, int >
@@ -211,15 +243,24 @@ class CheckPartitionDataHandle
   static const int dimension = GridView::dimension;
 
   typedef typename GridView::Grid Grid;
-  typedef typename Grid::LocalIdSet IdSet;
+  typedef typename GridView::IndexSet IndexSet;
 
-  typedef std::set< typename IdSet::IdType > CommSet;
+  // entities are identified by codim, geometry type and index, as periodic
+  // copies of an entity are different entities, but share the same id
+  typedef std::tuple< int, std::size_t, typename IndexSet::IndexType > Key;
+  typedef std::set< Key > CommSet;
+
+  template< class Entity >
+  Key key ( const Entity &entity ) const
+  {
+    return Key( Entity::codimension, Dune::GlobalGeometryTypeIndex::index( entity.type() ), indexSet_.index( entity ) );
+  }
 
 public:
   explicit CheckPartitionDataHandle ( const GridView &gridView )
     : gridView_( gridView ),
       rank_( gridView_.comm().rank() ),
-      idSet_( gridView_.grid().localIdSet() ),
+      indexSet_( gridView_.indexSet() ),
       invalidDimension_( false ),
       invalidCodimension_( false ),
       invalidEntity_( false ),
@@ -249,7 +290,7 @@ public:
       if( entity.partitionType() == Dune::InteriorEntity )
         continue;
 
-      const bool wasSent = (sendSet_.find( idSet_.id( entity ) ) != sendSet_.end());
+      const bool wasSent = (sendSet_.find( key( entity ) ) != sendSet_.end());
       if( Dune::EntityCommHelper< iftype >::send( entity.partitionType() ) && !wasSent )
       {
         std::cout << "[ " << rank_ << " ] Error: No data sent on non-interior entity "
@@ -258,7 +299,7 @@ public:
         sendFailure = true;
       }
 
-      const bool wasReceived = (receiveSet_.find( idSet_.id( entity ) ) != receiveSet_.end());
+      const bool wasReceived = (receiveSet_.find( key( entity ) ) != receiveSet_.end());
       if( Dune::EntityCommHelper< iftype >::receive( entity.partitionType() ) && !wasReceived )
       {
         std::cout << "[ " << rank_ << " ] Error: No data received on non-interior entity "
@@ -326,7 +367,7 @@ public:
     buffer.write( rank_ );
     buffer.write( int( entity.partitionType() ) );
 
-    sendSet_.insert( idSet_.id( entity ) );
+    sendSet_.insert( key( entity ) );
   }
 
   template< class Buffer, class Entity >
@@ -343,7 +384,7 @@ public:
     buffer.read( rank );
     buffer.read( partitionType );
 
-    receiveSet_.insert( idSet_.id( entity ) );
+    receiveSet_.insert( key( entity ) );
 
     selfReceive_ |= (rank == rank_);
     if( (partitionType == int( Dune::InteriorEntity )) && (entity.partitionType() == Dune::InteriorEntity) )
@@ -380,7 +421,7 @@ public:
 private:
   const GridView &gridView_;
   const int rank_;
-  const IdSet &idSet_;
+  const IndexSet &indexSet_;
   std::bitset< dimension+1 > contains_;
   mutable CommSet sendSet_, receiveSet_;
   mutable bool invalidDimension_;
@@ -396,9 +437,114 @@ private:
 
 
 
-template< class GridView >
-inline void checkPartitionType ( const GridView &gridView )
+/** \brief check the partition types of the periodic copies of an entity on this process
+ *
+ * An interior entity is owned by this process and does not lie on a process
+ * boundary. Hence, all its periodic copies on this process are overlap or
+ * front entities (ghosts are never grouped with other entities, see
+ * GridCheck::PeriodicIdentification). A border entity can have border copies,
+ * e.g., the vertices on opposite sides of a periodic domain. Checked is: each
+ * class of copies has at most one interior entity, and no border entity if it
+ * has an interior one.
+ *
+ * Only local coincidences are checked; copies on other processes are not
+ * visible here. A codimension without local coincidences is not checked
+ * further; codimensions without entities (Capabilities::hasEntity) are
+ * skipped. With the default info (GridCheck::IdentityPeriodicInfo, a
+ * non-periodic grid) there are no coincidences and the function does nothing
+ * (decided at compile time).
+ *
+ * \tparam GridView  the grid view type
+ * \tparam Info      GridCheck::PeriodicInfo<GridView> or GridCheck::IdentityPeriodicInfo
+ *
+ * \param gridView  the grid view to check
+ * \param info      the periodic information of gridView, see
+ *                  GridCheck::PeriodicInfo; the classes of periodic copies are
+ *                  taken from it
+ *
+ * \pre A PeriodicInfo must have been built for gridView (asserted, see
+ *      GridCheck::PeriodicInfo::belongsTo()) and must describe its current
+ *      state (no adaptation or load balancing since it was built).
+ *
+ * \throws Dune::GridError (DUNE_THROW) if a check fails
+ */
+template< class GridView, class Info = Dune::GridCheck::IdentityPeriodicInfo >
+inline void checkPeriodicPartitionTypes ( [[maybe_unused]] const GridView &gridView,
+                                          [[maybe_unused]] const Info &info = {} )
 {
+  static_assert( Dune::GridCheck::isPeriodicInfoFor< Info, GridView >,
+                 "checkPeriodicPartitionTypes: pass a GridCheck::PeriodicInfo<GridView> or a GridCheck::IdentityPeriodicInfo"
+                 " (not a PeriodicMap; construct a PeriodicInfo(gridView, periodicMap))" );
+  assert( info.belongsTo( gridView ) );
+
+  // without periodic information (identity) there are no periodic copies
+  constexpr bool identity = std::is_same_v< Info, Dune::GridCheck::IdentityPeriodicInfo >;
+  Dune::Hybrid::forEach( std::make_index_sequence< GridView::dimension+1 >{}, [ & ]( auto codim )
+  {
+    if constexpr( !identity && Dune::Capabilities::hasEntity< typename GridView::Grid, codim >::v )
+    {
+      const auto &periodic = info.identification( codim );
+      if( !periodic.hasCoincidences() )
+        return;
+
+      const auto &indexSet = gridView.indexSet();
+      std::map< Dune::GridCheck::EntityKey< GridView >, Dune::PartitionType > partitionType;
+      for( const auto &element : elements( gridView ) )
+        for( unsigned int i = 0; i < element.subEntities( codim ); ++i )
+          partitionType[ Dune::GridCheck::subEntityKey( indexSet, element, i, codim ) ]
+            = element.template subEntity< codim >( i ).partitionType();
+
+      for( std::size_t c = 0; c < periodic.size(); ++c )
+      {
+        int interior = 0, border = 0;
+        for( const auto &key : periodic.members( c ) )
+        {
+          interior += (partitionType[ key ] == Dune::InteriorEntity);
+          border += (partitionType[ key ] == Dune::BorderEntity);
+        }
+        if( (interior > 1) || ((interior == 1) && (border > 0)) )
+          DUNE_THROW( Dune::GridError, "Codim " << codim << " entity has " << interior << " interior and "
+                      << border << " border periodic copies (expected: at most one interior and no border copy"
+                      << " or no interior copy)." );
+      }
+    }
+  } );
+}
+
+/** \brief check the partition types and the communication interfaces of a grid view
+ *
+ * Checks the partition types of the periodic copies on this process
+ * (checkPeriodicPartitionTypes(), throws Dune::GridError on failure), the
+ * partition iterators (all partitions except All_Partition) against the partition types of the
+ * subentities of all elements (CheckPartitionType), and which entities send
+ * and receive data in the communication interfaces (CheckPartitionDataHandle).
+ * The periodic information only affects the check of the periodic copies,
+ * which is removed at compile time for the default
+ * GridCheck::IdentityPeriodicInfo. The other failures are only printed (on
+ * std::cerr or std::cout), nothing is thrown. This function is not called by
+ * gridcheck().
+ *
+ * \tparam GridView  the grid view type
+ * \tparam Info      GridCheck::PeriodicInfo<GridView> or GridCheck::IdentityPeriodicInfo
+ *
+ * \param gridView  the grid view to check
+ * \param info      the periodic information of gridView, see
+ *                  dune/grid/test/periodicmap.hh; the classes of periodic
+ *                  copies are taken from it, so that other checks of the same
+ *                  grid view can share them
+ *
+ * \pre A PeriodicInfo must have been built for gridView (asserted, see
+ *      GridCheck::PeriodicInfo::belongsTo()) and must describe its current
+ *      state (no adaptation or load balancing since it was built).
+ */
+template< class GridView, class Info = Dune::GridCheck::IdentityPeriodicInfo >
+inline void checkPartitionType ( const GridView &gridView, const Info &info = {} )
+{
+  static_assert( Dune::GridCheck::isPeriodicInfoFor< Info, GridView >,
+                 "checkPartitionType: pass a GridCheck::PeriodicInfo<GridView> or a GridCheck::IdentityPeriodicInfo"
+                 " (not a PeriodicMap; construct a PeriodicInfo(gridView, periodicMap))" );
+  checkPeriodicPartitionTypes( gridView, info );
+
   CheckPartitionType< GridView, Dune::Interior_Partition >::apply( gridView );
   CheckPartitionType< GridView, Dune::InteriorBorder_Partition >::apply( gridView );
   CheckPartitionType< GridView, Dune::Overlap_Partition >::apply( gridView );

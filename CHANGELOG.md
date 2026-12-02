@@ -27,12 +27,17 @@ SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
   as guaranteed by the grid interface. It is now also called from `gridcheck`.
 
 - The grid checks compare global coordinates with an absolute tolerance relative to the
-  size of the domain (new header `dune/grid/test/coordinatetolerance.hh`). Before, some checks
+  size of the grid (new header `dune/grid/test/coordinatetolerance.hh`). Before, some checks
   used the relative default of `FloatCmp`, which is an exact comparison for coordinates near zero.
 
 - `checkIndexSet` has been tightened: Entities of a given grid view should have the same index
   no matter whether they have been visited by direct iteration, or as subentity of a grid
   element. This is now checked for all codimensions and partition types.
+
+- The grid checks in `dune/grid/test` can check grids that store periodic copies of entities,
+  e.g. a periodic `YaspGrid`, also on a single process. The periodicity is passed as an optional
+  argument, see `dune/grid/test/periodicmap.hh`; without it the checks behave as before, except
+  that `checkPartitionType` now identifies entities by their index instead of their id.
 
 - Fix the index of `YaspGrid` entities of codimension 0 < c < dim obtained by partition
   iterators (interior, interior-border, overlap). In parallel and for periodic grids they
@@ -44,6 +49,18 @@ SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
   parameters are used. Previously, the `.pvd` file incorrectly included
   `extendpath` in the referenced paths, making the collection file unusable
   in ParaView/VisIt.
+
+- Fix periodic `YaspGrid` (#195). The overlap of a periodic `YaspGrid` contains copies of
+  the entities at the opposite side of the domain, also on a single process. The geometry of
+  such a copy is no longer moved back into the domain (this was changed in 2.5); it is the
+  translated geometry of the original, consistently for all codimensions and intersections.
+  Copies have their own index, but share the (local and global) id of the original, as
+  documented. Before, ids of copies differed, and coordinates in the lower overlap led to an
+  exception in the construction of the id.
+
+- Fix `YaspGrid` with overlap 0: entities on the lower domain boundary are interior entities
+  (not border entities), border entities are part of the overlap partition, and periodic
+  directions do not contribute boundary segments.
 
 # Release 2.11
 

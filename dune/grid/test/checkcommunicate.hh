@@ -14,6 +14,7 @@
 #include <dune/grid/common/gridview.hh>
 #include <dune/grid/common/capabilities.hh>
 #include <dune/grid/common/datahandleif.hh>
+#include <dune/grid/test/periodicmap.hh>
 
 /*  Communication Test for Parallel Grids
  *  -------------------------------------
@@ -66,24 +67,50 @@ namespace
 }
 
 
+/** \brief data handle of the communication test: sends flag, value and (mapped) corners of an entity
+ *
+ * The corners are compared after applying the periodic map, i.e. a periodic
+ * copy of an entity has to receive the corners of the original. A mismatch
+ * is printed on std::cerr.
+ *
+ * \tparam IndexSetImp     index set of the grid view, used to index the data vectors
+ * \tparam GlobalIdSetImp  global id set (stored, but currently unused)
+ * \tparam DataVectorType  vector of values; its value_type is the communicated type
+ * \tparam PeriodicMapImp  callable mapping a global coordinate to its representative
+ *                         in the periodic unit cell, see dune/grid/test/periodicmap.hh;
+ *                         default GridCheck::IdentityMap (no periodicity, inlined)
+ */
 template <class IndexSetImp,
     class GlobalIdSetImp,
-    class DataVectorType >
+    class DataVectorType,
+    class PeriodicMapImp = Dune::GridCheck::IdentityMap >
 class ExampleDataHandle
-  : public Dune::CommDataHandleIF< ExampleDataHandle< IndexSetImp, GlobalIdSetImp, DataVectorType >, typename DataVectorType::value_type >
+  : public Dune::CommDataHandleIF< ExampleDataHandle< IndexSetImp, GlobalIdSetImp, DataVectorType, PeriodicMapImp >, typename DataVectorType::value_type >
 {
   const IndexSetImp & iset_;
   const GlobalIdSetImp & ids_;
   int cdim_;
   DataVectorType & data1_;
   DataVectorType & data2_;
+  PeriodicMapImp periodicMap_;
 public:
   typedef typename DataVectorType :: value_type DataType;
+  /** \brief construct the data handle
+   *
+   * \param iset         the index set
+   * \param ids          the global id set
+   * \param cdim         the codimension to communicate
+   * \param d1           the data values, indexed by iset
+   * \param d2           the flags (weights), indexed by iset; the data of a
+   *                     received entity is overwritten only if the received flag is >= 0
+   * \param periodicMap  the periodic map applied to the corners
+   */
   ExampleDataHandle(const IndexSetImp & iset,
                     const GlobalIdSetImp & ids,
                     int cdim,
-                    DataVectorType & d1, DataVectorType & d2) :
-    iset_(iset), ids_(ids) , cdim_(cdim), data1_(d1) , data2_(d2)
+                    DataVectorType & d1, DataVectorType & d2,
+                    PeriodicMapImp periodicMap = {}) :
+    iset_(iset), ids_(ids) , cdim_(cdim), data1_(d1) , data2_(d2), periodicMap_(periodicMap)
   {}
 
   //! returns true if data for this codim should be communicated
@@ -129,7 +156,7 @@ public:
     for( int i = 0; i < geometry.corners(); ++i )
     {
       typedef Dune::FieldVector< typename Geometry::ctype, Geometry::coorddimension > Vector;
-      const Vector corner = geometry.corner( i );
+      const Vector corner = periodicMap_( geometry.corner( i ) );
       for( int j = 0; j < Geometry::coorddimension; ++j )
         buff.write( corner[ j ] );
     }
@@ -186,7 +213,7 @@ public:
     for( int i = 0; i < geometry.corners(); ++i )
     {
       typedef Dune::FieldVector< ctype, Geometry::coorddimension > Vector;
-      const Vector corner = geometry.corner( i );
+      const Vector corner = periodicMap_( geometry.corner( i ) );
       for( int j = 0; j < Geometry::coorddimension; ++j )
       {
         buff.read(x);
@@ -206,7 +233,15 @@ public:
 
 /*******************************************************************/
 /*******************************************************************/
-template< class GridView, int cdim, class OutputStream >
+/** \brief communication check of a grid view for codim cdim and the lower codims, see checkCommunication()
+ *
+ * \tparam GridView        the grid view type
+ * \tparam cdim            the codimension to check first
+ * \tparam OutputStream    type of the stream for diagnostic messages
+ * \tparam PeriodicMapImp  type of the periodic map, see dune/grid/test/periodicmap.hh;
+ *                         the default GridCheck::IdentityMap (a non-periodic grid) is inlined
+ */
+template< class GridView, int cdim, class OutputStream, class PeriodicMapImp = Dune::GridCheck::IdentityMap >
 class CheckCommunication
 {
   typedef typename GridView :: Grid Grid;
@@ -234,13 +269,14 @@ class CheckCommunication
   const GridView &gridView_;
   const IndexSet &indexSet_;
   const int level_;
+  const PeriodicMapImp periodicMap_;
 
-  // the function
+  // the function, periodic w.r.t. the periodic map
   ctype f ( const CoordinateVector &x )
   {
     CoordinateVector a( 1.0 );
     a[0] = -0.5;
-    return a*x+1.5; //+cos(x*x);
+    return a*periodicMap_(x)+1.5; //+cos(x*x);
   }
 
   // compute the data on the upwind entities
@@ -462,8 +498,8 @@ class CheckCommunication
     sout_ << "Test before Communication on <" << myrank << "> " << preresult << std :: endl;
     // Communicate
     typedef typename Grid :: Traits :: GlobalIdSet GlobalIdSet;
-    ExampleDataHandle< IndexSet, GlobalIdSet, ArrayType >
-    dh( indexSet_, gridView_.grid().globalIdSet(), cdim, data, weight );
+    ExampleDataHandle< IndexSet, GlobalIdSet, ArrayType, PeriodicMapImp >
+    dh( indexSet_, gridView_.grid().globalIdSet(), cdim, data, weight, periodicMap_ );
 
     // call communication of grid
     try
@@ -493,12 +529,26 @@ class CheckCommunication
   }
 
 public:
-  CheckCommunication ( const GridView &gridView, OutputStream &sout, int level )
+  /** \brief run the communication check for codim cdim and then for all lower codims that can communicate
+   *
+   * The check for codim 0 is skipped if the grid view has neither overlap nor
+   * ghost elements. Failures are reported on std::cerr (and details on sout);
+   * nothing is thrown (only the asserts in ExampleDataHandle::scatter() can abort).
+   *
+   * \param gridView     the grid view to check
+   * \param sout         stream for diagnostic messages
+   * \param level        the level of the grid view, or a negative number for the leaf grid view
+   * \param periodicMap  maps each coordinate to its representative in the periodic
+   *                     unit cell, see dune/grid/test/periodicmap.hh
+   */
+  CheckCommunication ( const GridView &gridView, OutputStream &sout, int level,
+                       const PeriodicMapImp &periodicMap = {} )
     : upwind_( -1.0 ),
       sout_( sout ),
       gridView_( gridView ),
       indexSet_( gridView_.indexSet() ),
-      level_( level )
+      level_( level ),
+      periodicMap_( periodicMap )
   {
     // if no overlap and ghost is available we skip the check
     const bool skipCheck = ( cdim == 0 ) ? (gridView_.overlapSize(0) == 0 && gridView_.ghostSize(0) == 0) : false ;
@@ -514,37 +564,72 @@ public:
     }
 
     // for automatic testing of all codims
-    CheckCommunication< GridView, NextCodim< Grid, cdim >::v, OutputStream >
-    test( gridView_, sout_, level_ );
+    CheckCommunication< GridView, NextCodim< Grid, cdim >::v, OutputStream, PeriodicMapImp >
+    test( gridView_, sout_, level_, periodicMap_ );
   }
 };
 
 
-template< class GridView, class OutputStream >
-class CheckCommunication< GridView, -1, OutputStream >
+template< class GridView, class OutputStream, class PeriodicMapImp >
+class CheckCommunication< GridView, -1, OutputStream, PeriodicMapImp >
 {
 public:
-  CheckCommunication ( const GridView &, OutputStream &, int)
+  //! end of the recursion over the codimensions: no check
+  CheckCommunication ( const GridView &, OutputStream &, int, const PeriodicMapImp & = {} )
   {}
 };
 
 
-template< class Grid, class OutputStream >
-void checkCommunication( const Grid &grid, int level, OutputStream &sout )
+/** \brief check the communication of a leaf (level < 0) or level grid view
+ *
+ * For each codimension the grid can communicate (Capabilities::canCommunicate),
+ * a function (periodic w.r.t. the periodic map) is evaluated on the upwind
+ * subentities of the elements and communicated, together with the mapped
+ * corners, over the InteriorBorder_All_Interface (forward and backward).
+ * Afterwards, every entity must carry the correct value, and the received
+ * mapped corners must equal the own mapped corners. The check for codim 0 is
+ * skipped if the grid view has neither overlap nor ghost elements.
+ *
+ * Failures are only reported on std::cerr (details on sout); nothing is
+ * thrown, and apart from the asserts of ExampleDataHandle nothing aborts.
+ *
+ * Only the periodic map is used (for the coordinates), no classes of periodic
+ * copies; hence the check takes a map, not a GridCheck::PeriodicInfo, and
+ * builds no info.
+ *
+ * \tparam Grid          the grid type
+ * \tparam OutputStream  type of the stream for diagnostic messages
+ * \tparam Map           type of the periodic map: a callable mapping a global
+ *                       coordinate to a global coordinate, e.g. a
+ *                       GridCheck::PeriodicMap (see GridCheck::isPeriodicMapFor)
+ *
+ * \param grid        the grid to check
+ * \param level       the level of the level grid view to check, or a negative
+ *                    number for the leaf grid view
+ * \param sout        stream for diagnostic messages
+ * \param periodicMap maps each coordinate to its representative in the periodic
+ *                    unit cell, see dune/grid/test/periodicmap.hh (a copy is
+ *                    stored for each codimension); the default
+ *                    GridCheck::IdentityMap (a non-periodic grid) is inlined
+ */
+template< class Grid, class OutputStream, class Map = Dune::GridCheck::IdentityMap >
+void checkCommunication( const Grid &grid, int level, OutputStream &sout, const Map &periodicMap = {} )
 {
+  static_assert( Dune::GridCheck::isPeriodicMapFor< Map, Grid >,
+                 "checkCommunication: pass a periodic map, e.g. a GridCheck::PeriodicMap<Grid> (not a PeriodicInfo)" );
   if( level < 0 )
   {
     typedef typename Grid::LeafGridView GridView;
     GridView gridView = grid.leafGridView();
-    CheckCommunication< GridView, NextCodim< Grid >::v, OutputStream >
-    test( gridView, sout, level );
+    CheckCommunication< GridView, NextCodim< Grid >::v, OutputStream, Map >
+    test( gridView, sout, level, periodicMap );
   }
   else
   {
     typedef typename Grid::LevelGridView GridView;
     GridView gridView = grid.levelGridView( level );
-    CheckCommunication< GridView, NextCodim< Grid >::v, OutputStream >
-    test( gridView, sout, level );
+    CheckCommunication< GridView, NextCodim< Grid >::v, OutputStream, Map >
+    test( gridView, sout, level, periodicMap );
   }
 }
 
