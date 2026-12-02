@@ -178,17 +178,37 @@ namespace Dune {
      *  used as comparator of std::map or std::sort.
      *
      *  Instead, the points are sorted into buckets: a point x belongs to the
-     *  cell q of a regular grid of width w = 2*tolerance, with
+     *  cell q of a regular grid of width w = widthFactor*tolerance, with
      *  q_i = floor(x_i / w). Cells are integer tuples, which can be compared
      *  and hashed exactly; the buckets are kept in a hash map indexed by the
-     *  cell (no ordering of the cells is needed). A stored point that equals a
-     *  query point up to the tolerance (in each component) lies in the cell of
-     *  the query point or in a neighboring cell. A query therefore searches
-     *  the 3^n cells around the cell of the query point, n the number of
-     *  components, and compares the candidates with coordinatesEqual() and an
-     *  additional predicate only. The expected cost of a query is O(3^n) hash
-     *  lookups plus the number of points in these cells; an insertion costs
-     *  one hash lookup (amortized).
+     *  cell (no ordering of the cells is needed). A query compares the
+     *  candidates with coordinatesEqual() and an additional predicate only.
+     *
+     *  Which cells are searched: let y be a stored point that equals the query
+     *  point x up to the tolerance t, i.e. |y_i - x_i| <= t for each component
+     *  i. Since w >= 2t, the cell of y differs from the cell q of x by at most
+     *  one in each component, and by -1 only if x_i is within t of the lower
+     *  boundary q_i*w of its cell, by +1 only if x_i is within t of the upper
+     *  boundary (q_i+1)*w. Hence, in each component the offset 0 is searched,
+     *  the offset -1 only if x_i - q_i*w <= 2t, and the offset +1 only if
+     *  (q_i+1)*w - x_i <= 2t; the searched cells are the product of these
+     *  offsets. The margin 2t instead of t covers the round-off in computing
+     *  x_i/w, q_i*w, and the distances; it is safe as long as these errors
+     *  (about machine epsilon times |x_i|) are below t, which holds for the
+     *  tolerance of coordinateTolerance() (sqrt(epsilon) times the diameter of
+     *  the domain). A larger margin only searches more cells. For t = 0 (exact
+     *  comparison), equal points have equal cells, and the neighbors are only
+     *  searched for points on a cell boundary, which is harmless.
+     *
+     *  Choice of the width: the probability that a query point is within 2t of
+     *  a cell boundary is about 4/widthFactor per component; with
+     *  widthFactor = 1024, a query usually searches a single cell, i.e. it
+     *  costs one hash lookup plus the comparisons with the points of that
+     *  cell. The width should stay far below the distance of distinct points,
+     *  otherwise the cells get crowded (the results stay correct, only the
+     *  queries become slower); for coordinateTolerance(), w is about
+     *  1.5e-5 times the diameter of the domain. An insertion costs one hash
+     *  lookup (amortized).
      *
      *  \tparam Coordinate  coordinate type (a FieldVector)
      *  \tparam Value       value stored with each point
@@ -212,6 +232,10 @@ namespace Dune {
       //! the field type of Coordinate, the type of the tolerance
       using Field = typename FieldTraits<Coordinate>::field_type;
 
+      //! the width of the cells in multiples of the tolerance; must be at least 2
+      static constexpr int widthFactor = 1024;
+      static_assert(widthFactor >= 2, "the cells must be at least twice as wide as the tolerance");
+
       /** \brief Construct an empty container
        *
        *  \param tolerance  absolute tolerance, see coordinateTolerance()
@@ -220,10 +244,10 @@ namespace Dune {
        *       points; then the cells have width 1.
        */
       explicit ApproximatePointMap (Field tolerance)
-        : tolerance_(tolerance), width_(2*tolerance)
+        : tolerance_(tolerance), width_(widthFactor*tolerance)
       {
-        // any positive width finds all points within the tolerance; a zero
-        // tolerance means an exact comparison
+        // any width >= 2*tolerance finds all points within the tolerance; a
+        // zero tolerance means an exact comparison
         if (!(width_ > 0))
           width_ = 1;
       }
@@ -231,7 +255,7 @@ namespace Dune {
       /** \brief Find a stored point that equals x up to the tolerance and whose value satisfies pred
        *
        *  If several stored points match, the first one in search order is
-       *  returned (the neighboring cells in a fixed order, the points of a cell
+       *  returned (the searched cells in a fixed order, the points of a cell
        *  in the order of insertion).
        *
        *  \tparam Predicate  callable with a `const Value&`, returning a value convertible to bool
@@ -244,24 +268,39 @@ namespace Dune {
       template<class Predicate>
       Value* find (const Coordinate& x, Predicate&& pred)
       {
-        const Cell cell = cellOf(x);
-        int numNeighbors = 1;
+        using std::floor;
+        // the cell of x and, per component, the range [lower, upper] of the
+        // offsets to search (see the class documentation)
+        const Field margin = 2*tolerance_;
+        Cell cell, lower, upper;
         for (int i = 0; i < n; ++i)
-          numNeighbors *= 3;
-        for (int k = 0; k < numNeighbors; ++k)
         {
-          // the k-th neighbor cell, offsets -1, 0, +1 encoded in the digits of k in base 3
-          Cell neighbor = cell;
-          for (int i = 0, m = k; i < n; ++i, m /= 3)
-            neighbor[i] += m % 3 - 1;
-          const auto bucket = buckets_.find(neighbor);
-          if (bucket == buckets_.end())
-            continue;
-          for (auto& [point, value] : bucket->second)
-            if (coordinatesEqual(point, x, tolerance_) && pred(std::as_const(value)))
-              return &value;
+          const Field q = floor(x[i] / width_);
+          cell[i] = static_cast<long long>(q);
+          lower[i] = (x[i] - q*width_ <= margin) ? -1 : 0;
+          upper[i] = ((q+1)*width_ - x[i] <= margin) ? 1 : 0;
         }
-        return nullptr;
+
+        // enumerate the offsets, component 0 fastest
+        Cell offset = lower;
+        while (true)
+        {
+          Cell neighbor;
+          for (int i = 0; i < n; ++i)
+            neighbor[i] = cell[i] + offset[i];
+          const auto bucket = buckets_.find(neighbor);
+          if (bucket != buckets_.end())
+            for (auto& [point, value] : bucket->second)
+              if (coordinatesEqual(point, x, tolerance_) && pred(std::as_const(value)))
+                return &value;
+
+          int i = 0;
+          for (; i < n && offset[i] == upper[i]; ++i)
+            offset[i] = lower[i];
+          if (i == n)
+            return nullptr;
+          ++offset[i];
+        }
       }
 
       /** \brief Insert the point x with the given value (equal points are not merged)
