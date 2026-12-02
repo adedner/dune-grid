@@ -33,9 +33,33 @@ template<int dim, class CC>
 struct YaspFactory
 {};
 
+/** \brief the periodic map for a grid built by YaspFactory, which is periodic in direction 0 if periodic==true
+ *
+ * The map is a periodicBoxMap() on [YaspFactory<dim,CC>::lowerLeft(), YaspFactory<dim,CC>::upperRight()].
+ *
+ * \tparam dim  the dimension of the grid
+ * \tparam CC   the coordinate container of the grid
+ *
+ * \param periodic  whether the grid is periodic in direction 0; must be the
+ *                  same value that was passed to YaspFactory<dim,CC>::buildGrid()
+ * \return the periodic map, see dune/grid/test/periodicmap.hh
+ */
+template<int dim, class CC>
+Dune::GridCheck::PeriodicMap<Dune::YaspGrid<dim,CC> > yaspPeriodicMap(bool periodic)
+{
+  std::bitset<dim> p(0);
+  p[0] = periodic;
+  return Dune::GridCheck::periodicBoxMap(YaspFactory<dim,CC>::lowerLeft(), YaspFactory<dim,CC>::upperRight(), p);
+}
+
 template<int dim>
 struct YaspFactory<dim, Dune::EquidistantCoordinates<double,dim> >
 {
+  //! lower left corner of the domain of buildGrid() (the grid is built on [lowerLeft(), upperRight()])
+  static Dune::FieldVector<double,dim> lowerLeft () { return Dune::FieldVector<double,dim>(0.0); }
+  //! upper right corner of the domain of buildGrid()
+  static Dune::FieldVector<double,dim> upperRight () { return Dune::FieldVector<double,dim>(1.0); }
+
   static Dune::YaspGrid<dim>* buildGrid(
       bool keepPhysicalOverlap = true, int refCount = 0, bool periodic = false,
       bool useGenericConstructor = false)
@@ -45,7 +69,7 @@ struct YaspFactory<dim, Dune::EquidistantCoordinates<double,dim> >
       std::cout << " with generic constructor";
     std::cout << "!" << std::endl << std::endl;
 
-    Dune::FieldVector<double,dim> len(1.0);
+    Dune::FieldVector<double,dim> len = upperRight();
     std::array<int,dim> s;
     std::fill(s.begin(), s.end(), 4);
     s[0] = 8;
@@ -72,6 +96,11 @@ struct YaspFactory<dim, Dune::EquidistantCoordinates<double,dim> >
 template<int dim>
 struct YaspFactory<dim, Dune::EquidistantOffsetCoordinates<double,dim> >
 {
+  //! lower left corner of the domain of buildGrid() (the grid is built on [lowerLeft(), upperRight()])
+  static Dune::FieldVector<double,dim> lowerLeft () { return Dune::FieldVector<double,dim>(-1.0); }
+  //! upper right corner of the domain of buildGrid()
+  static Dune::FieldVector<double,dim> upperRight () { return Dune::FieldVector<double,dim>(1.0); }
+
   static Dune::YaspGrid<dim, Dune::EquidistantOffsetCoordinates<double,dim> >* buildGrid(
       bool keepPhysicalOverlap = true, int refCount = 0, bool periodic = false,
       bool useGenericConstructor = false)
@@ -81,8 +110,8 @@ struct YaspFactory<dim, Dune::EquidistantOffsetCoordinates<double,dim> >
     else
       std::cout << " using equidistant coordinate container with non-zero origin!" << std::endl << std::endl;
 
-    Dune::FieldVector<double,dim> lowerleft(-1.0);
-    Dune::FieldVector<double,dim> upperright(1.0);
+    Dune::FieldVector<double,dim> lowerleft = lowerLeft();
+    Dune::FieldVector<double,dim> upperright = upperRight();
     std::array<int,dim> s;
     std::fill(s.begin(), s.end(), 4);
     s[0] = 8;
@@ -109,6 +138,11 @@ struct YaspFactory<dim, Dune::EquidistantOffsetCoordinates<double,dim> >
 template<int dim>
 struct YaspFactory<dim, Dune::TensorProductCoordinates<double,dim> >
 {
+  //! lower left corner of the domain of buildGrid(); must match the first coordinates of the tensor product
+  static Dune::FieldVector<double,dim> lowerLeft () { return Dune::FieldVector<double,dim>(-1.0); }
+  //! upper right corner of the domain of buildGrid(); must match the last coordinates of the tensor product
+  static Dune::FieldVector<double,dim> upperRight () { return Dune::FieldVector<double,dim>(1.0); }
+
   static Dune::YaspGrid<dim, Dune::TensorProductCoordinates<double,dim> >* buildGrid(
       bool keepPhysicalOverlap = true, int refCount = 0, bool periodic = false,
       bool useGenericConstructor = false)
@@ -161,22 +195,51 @@ struct YaspFactory<dim, Dune::TensorProductCoordinates<double,dim> >
   }
 };
 
-template <int dim, class CC>
-void check_yasp(std::string testID, Dune::YaspGrid<dim,CC>* grid) {
+/** \brief run the grid checks on a YaspGrid and delete it
+ *
+ * Runs gridcheck(), checkIterators() (leaf and level 0), checkCommunication()
+ * (leaf and all levels), check_communication_correctness() (leaf),
+ * checkGeometryLifetime(), checkGeometryInFather(), checkIntersectionIterator(),
+ * checkAdaptRefinement() and checkPartitionType() (leaf), and writes the grid
+ * to the file testID + "-output" + rank. checkIterators() and
+ * check_communication_correctness() on the leaf view share one periodic info,
+ * i.e. the classes of periodic copies are built once. Without a periodic map,
+ * the info is a GridCheck::IdentityPeriodicInfo and costs nothing.
+ *
+ * \tparam dim  the dimension of the grid
+ * \tparam CC   the coordinate container of the grid
+ * \tparam Map  type of the periodic map, see GridCheck::isPeriodicMapFor
+ *
+ * \param testID       prefix of the output file
+ * \param grid         the grid to check; ownership is taken: the grid is deleted
+ * \param periodicMap  maps each coordinate to its representative in the periodic
+ *                     unit cell, see yaspPeriodicMap() and dune/grid/test/periodicmap.hh;
+ *                     the default GridCheck::IdentityMap describes a non-periodic grid
+ */
+template <int dim, class CC, class Map = Dune::GridCheck::IdentityMap>
+void check_yasp(std::string testID, Dune::YaspGrid<dim,CC>* grid, const Map& periodicMap = {}) {
   std::cout << std::endl << "YaspGrid<" << dim << ">";
 
-  gridcheck(*grid);
+  gridcheck(*grid, periodicMap);
 
-  checkIterators ( grid->leafGridView() );
-  checkIterators ( grid->levelGridView(0) );
+  {
+    // the classes of periodic copies of the leaf view, shared by the checks
+    // below; valid only until the grid is changed (checkAdaptRefinement)
+    const auto leafView = grid->leafGridView();
+    const auto leafInfo = Dune::GridCheck::makePeriodicInfo(leafView, periodicMap);
 
-  // check communication interface
-  checkCommunication(*grid,-1,Dune::dvverb);
-  for(int l=0; l<=grid->maxLevel(); ++l)
-    checkCommunication(*grid,l,Dune::dvverb);
+    checkIterators ( leafView, leafInfo );
+    checkIterators ( grid->levelGridView(0),
+                     Dune::GridCheck::makePeriodicInfo(grid->levelGridView(0), periodicMap) );
 
-  // check communication correctness
-  Dune::GridCheck::check_communication_correctness(grid->leafGridView());
+    // check communication interface
+    checkCommunication(*grid,-1,Dune::dvverb,periodicMap);
+    for(int l=0; l<=grid->maxLevel(); ++l)
+      checkCommunication(*grid,l,Dune::dvverb,periodicMap);
+
+    // check communication correctness
+    Dune::GridCheck::check_communication_correctness(leafView, leafInfo);
+  }
 
   // check geometry lifetime
   checkGeometryLifetime( grid->leafGridView() );
@@ -186,7 +249,9 @@ void check_yasp(std::string testID, Dune::YaspGrid<dim,CC>* grid) {
   checkIntersectionIterator(*grid);
   // check grid adaptation interface
   checkAdaptRefinement(*grid);
-  checkPartitionType( grid->leafGridView() );
+  // a new info: the grid may have changed since leafInfo was built
+  checkPartitionType( grid->leafGridView(),
+                      Dune::GridCheck::makePeriodicInfo(grid->leafGridView(), periodicMap) );
 
   std::ofstream file;
   std::ostringstream filename;

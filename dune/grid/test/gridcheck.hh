@@ -1007,9 +1007,33 @@ void checkCodim1Mapping(const Grid &g)
 }
 
 
-template <class Grid>
-void gridcheck (Grid &g)
+/** \brief Run the generic checks of the grid interface
+ *
+ * The periodic map is only used by checkIndexSet() (with one
+ * GridCheck::PeriodicInfo per grid view, built by
+ * GridCheck::makePeriodicInfo()) and checkIdSet(). The iterators
+ * (checkIterators()), the partition types (checkPartitionType()) and the
+ * communication (checkCommunication(), check_communication_correctness()) are
+ * not checked here and have to be checked separately, with the same periodic
+ * map.
+ *
+ * \tparam Grid  the grid type
+ * \tparam Map   type of the periodic map: a callable mapping a global coordinate
+ *               to a global coordinate, e.g. a GridCheck::PeriodicMap (see
+ *               GridCheck::isPeriodicMapFor)
+ *
+ * \param g           the grid to check
+ * \param periodicMap maps each coordinate to its representative in the periodic
+ *                    unit cell, see dune/grid/test/periodicmap.hh; the default
+ *                    GridCheck::IdentityMap describes a grid without periodic
+ *                    copies of entities and is optimized away
+ */
+template <class Grid, class Map = Dune::GridCheck::IdentityMap>
+void gridcheck (Grid &g, const Map& periodicMap = {})
 {
+  static_assert(Dune::GridCheck::isPeriodicMapFor<Map, Grid>,
+                "gridcheck: pass a periodic map, e.g. a GridCheck::PeriodicMap<Grid> (not a PeriodicInfo)");
+
   /*
    * first do the compile-test: this will not produce any code but
    * fails if an interface-component is missing
@@ -1084,13 +1108,15 @@ void gridcheck (Grid &g)
 
   // note that for some grid this might fail
   // then un comment this test
-  Dune :: checkIndexSet( g, g.leafGridView(), Dune :: dvverb );
+  Dune :: checkIndexSet( g, g.leafGridView(), Dune :: dvverb, false,
+                         Dune::GridCheck::makePeriodicInfo( g.leafGridView(), periodicMap ) );
   for( int level = 0; level <= g.maxLevel(); ++level )
-    Dune :: checkIndexSet( g, g.levelGridView( level ), Dune :: dvverb, true );
+    Dune :: checkIndexSet( g, g.levelGridView( level ), Dune :: dvverb, true,
+                           Dune::GridCheck::makePeriodicInfo( g.levelGridView( level ), periodicMap ) );
 
   // check id sets
-  checkIdSet(g, g.localIdSet());
-  checkIdSet(g, g.globalIdSet());
+  checkIdSet(g, g.localIdSet(), periodicMap);
+  checkIdSet(g, g.globalIdSet(), periodicMap);
 
   // check at least if the subId method is there
   {
