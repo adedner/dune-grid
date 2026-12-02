@@ -27,7 +27,7 @@ SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
   as guaranteed by the grid interface. It is now also called from `gridcheck`.
 
 - The grid checks compare global coordinates with an absolute tolerance relative to the
-  size of the domain (new header `dune/grid/test/coordinatetolerance.hh`). Before, some checks
+  size of the grid (new header `dune/grid/test/coordinatetolerance.hh`). Before, some checks
   used the relative default of `FloatCmp`, which is an exact comparison for coordinates near zero.
 
 - `checkIndexSet` has been tightened: Entities of a given grid view should have the same index

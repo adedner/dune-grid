@@ -17,11 +17,19 @@
  *
  *  Coordinates computed in different ways (on different processes, from
  *  different elements, or after subtracting a period) differ by round-off
- *  of the size of the domain times the machine epsilon. A relative
+ *  of the size of the grid times the machine epsilon. A relative
  *  comparison (the default style of FloatCmp) fails for coordinates near
  *  zero, where it becomes an exact comparison, and a fixed absolute
- *  tolerance fails for large domains. Hence, coordinates are compared with
- *  an absolute tolerance that is relative to the size of the domain.
+ *  tolerance fails for large grids. Hence, coordinates are compared with
+ *  an absolute tolerance that is relative to the size of the grid:
+ *  coordinateTolerance() computes it from the diameter of the bounding box
+ *  of the elements stored on this process, and coordinatesEqual() compares
+ *  with it.
+ *
+ *  The size of the grid is determined locally on each process. In
+ *  parallel, the tolerances of different processes can differ; they are of
+ *  the same order of magnitude as long as the local parts of the grid have
+ *  a comparable size.
  */
 
 namespace Dune {
@@ -61,7 +69,17 @@ namespace Dune {
 
     /** \brief Compare two coordinates (or coordinate components) with an absolute tolerance
      *
+     *  Uses FloatCmp::eq with the absolute style: for a vector type (e.g. a
+     *  FieldVector) each component is compared separately,
+     *  |a_i - b_i| <= tol for all i; for a scalar type |a - b| <= tol.
+     *
+     *  \tparam T  a coordinate type supported by FloatCmp (e.g. FieldVector)
+     *             or a floating-point type
+     *
+     *  \param a    the first coordinate
+     *  \param b    the second coordinate
      *  \param tol  absolute tolerance, see coordinateTolerance()
+     *  \return whether a and b are equal up to the tolerance
      */
     template<class T>
     bool coordinatesEqual (const T& a, const T& b, typename FloatCmp::EpsilonType<T>::Type tol)
