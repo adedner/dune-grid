@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception OR LGPL-3.0-or-later
 
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <sstream>
 #include <fstream>
+#include <iomanip>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <set>
 
-#include <dune/grid/io/file/gmsh/utility/errors.hh>
+#include <dune/common/exceptions.hh>
 #include <dune/grid/io/file/gmsh/utility/string.hh>
 
 namespace Dune::Impl::Gmsh
@@ -237,22 +240,6 @@ namespace Dune::Impl::Gmsh
     std::vector<Element> elements;
   };
 
-  template <class G, class C, class S>
-  struct Gmsh4Reader<G,C,S>::PeriodicAttributes
-  {
-    struct Association
-    {
-      size_type tag;
-      size_type tagMaster;
-    };
-
-    int entityDim;
-    int entityTag;
-    int entityTagMaster;
-    std::vector<double> affine;
-    std::vector<Association> correspondingNodes;
-  };
-
 
   template <class G, class C, class S>
   template <class T>
@@ -270,6 +257,31 @@ namespace Dune::Impl::Gmsh
 
 
   template <class G, class C, class S>
+  void Gmsh4Reader<G,C,S>::readSizeBinary(std::ifstream& input, size_type& v)
+  {
+    std::uint64_t value = 0;
+    switch (dataSize_) {
+    case 4: {
+      std::uint32_t v32 = 0;
+      readValueBinary(input, v32);
+      value = v32;
+      break;
+    }
+    case 8: {
+      readValueBinary(input, value);
+      break;
+    }
+    default:
+      DUNE_THROW(IOError, "Unsupported data-size " << dataSize_ << " in binary gmsh file. Only 4 and 8 are supported.");
+    }
+
+    if (value > std::uint64_t(std::numeric_limits<size_type>::max()))
+      DUNE_THROW(RangeError, "Value " << value << " read from file does not fit into the size_type of the reader.");
+    v = static_cast<size_type>(value);
+  }
+
+
+  template <class G, class C, class S>
   void Gmsh4Reader<G,C,S>::read (std::string const& filename, bool fillCreator)
   {
     const std::filesystem::path filePath(filename);
@@ -279,47 +291,38 @@ namespace Dune::Impl::Gmsh
       DUNE_THROW(IOError, "File " << filename << " does not exist!");
 
     std::ifstream input(filename, std::ios_base::in | std::ios_base::binary);
-    GMSH4_ASSERT(input.is_open());
+    if (!input.is_open())
+      DUNE_THROW(IOError, "Could not open file " << filename << ".");
 
-    const std::string ext = filePath.extension().string();
-    if (ext == ".msh") {
+    // Get first line
+    std::string line;
+    std::getline(input, line);
+    ltrim(line);
 
-      // Get first line
-      std::string line;
-      std::getline(input, line);
-      ltrim(line);
+    // Read the mesh format section -- it must make up the first two lines
+    if (line != "$MeshFormat")
+      DUNE_THROW(IOError, "First line of file is not $MeshFormat!");
 
-      // Read the mesh format section -- it must make up the first two lines
-      GMSH4_ASSERT_MSG((line=="$MeshFormat"), "First line of file is not $MeshFormat!");
+    double version = 0.0;
+    int file_type = 0;
+    int data_size = 0;
+    readMeshFormat(input, version, file_type, data_size);
 
-      double version = 0.0;
-      int file_type = 0;
-      int data_size = 0;
-      readMeshFormat(input, version, file_type, data_size);
+    // Test whether version is supported
+    if (version < 4.0 || version >= 5.0)
+      DUNE_THROW(IOError, "Can only read gmsh files versions >= 4.0 and < 5.0");
 
-      // Test whether version is supported
-      GMSH4_ASSERT_MSG((version >= 4.0 && version < 5.0),
-                       "Can only read gmsh files versions >= 4.0 and < 5.0");
+    // Further sanity checking
+    if (file_type != 0 && file_type != 1)
+      DUNE_THROW(IOError, "Invalid file-type: 0 for ASCII mode, 1 for binary mode");
+    if (file_type == 1 && data_size != 4 && data_size != 8)
+      DUNE_THROW(IOError, "Invalid data-size: binary files are supported only with data-size 4 or 8, but got " << data_size);
 
-      // Further sanity checking
-      GMSH4_ASSERT_MSG(file_type == 0 || file_type == 1,
-                       "Invalid file-type: 0 for ASCII mode, 1 for binary mode");
-      GMSH4_ASSERT_MSG(data_size >= 4 && data_size <= 16,
-                       "Invalid data-size range: should be in {4, 16}");
-      GMSH4_ASSERT_MSG(file_type != 1 || data_size == sizeof(size_type),
-                       "Invalid data-size: must be sizeof(size_t)");
+    // Rewind the stream, so readSerialFileFromStream can start from the top again
+    input.clear();
+    input.seekg(0, std::ios::beg);
 
-      // Rewind the stream, so readSerialFileFromStream can start from the top again
-      input.clear();
-      input.seekg(0, std::ios::beg);
-
-      readSerialFileFromStream(input, fillCreator);
-      pieces_.push_back(filename);
-    } else if (ext == ".pro") {
-      readParallelFileFromStream(input, comm().rank(), comm().size(), fillCreator);
-    } else {
-      DUNE_THROW(IOError, "File has unknown file-extension '" << ext << "'. Allowed are only '.msh' and '.pro'.");
-    }
+    readSerialFileFromStream(input, fillCreator);
   }
 
 
@@ -397,26 +400,18 @@ namespace Dune::Impl::Gmsh
 
 
   template <class G, class C, class S>
-  void Gmsh4Reader<G,C,S>::readParallelFileFromStream (std::ifstream& input, int commRank, int commSize, bool fillCreator)
-  {
-    clear();
-    DUNE_THROW(Dune::NotImplemented, "Reading parallel .pro files not yet implemented.");
-    if (fillCreator)
-      fillGridCreator();
-  }
-
-
-  template <class G, class C, class S>
   void Gmsh4Reader<G,C,S>::readMeshFormat (std::ifstream& input, double& version, int& file_type, int& data_size)
   {
     std::string line;
     std::getline(input, line);
     std::istringstream stream(line);
     stream >> version >> file_type >> data_size;
+    dataSize_ = data_size;
+    swap = false;
     if (file_type != 0) {
       int one;
       input.read(reinterpret_cast<char*>(&one), sizeof(int));
-      if (one != 1) swap = true;
+      swap = (one != 1);
       std::getline(input, line);
     }
   }
@@ -439,8 +434,7 @@ namespace Dune::Impl::Gmsh
 
       std::istringstream stream(line);
       PhysicalNamesAttributes attr;
-      stream >> attr.dim >> attr.tag;
-      readString(stream, attr.name);
+      stream >> attr.dim >> attr.tag >> std::quoted(attr.name);
 
       physicalNames_.push_back(attr);
     }
@@ -478,7 +472,8 @@ namespace Dune::Impl::Gmsh
 
       points_.push_back(attr);
     }
-    GMSH4_ASSERT(points_.size() == numPoints);
+    if (points_.size() != numPoints)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << points_.size() << " of " << numPoints << " entries for points.");
 
     // curves
     curves_.reserve(numCurves);
@@ -506,7 +501,8 @@ namespace Dune::Impl::Gmsh
 
       curves_.push_back(attr);
     }
-    GMSH4_ASSERT(curves_.size() == numCurves);
+    if (curves_.size() != numCurves)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << curves_.size() << " of " << numCurves << " entries for curves.");
 
     // surfaces
     surfaces_.reserve(numSurfaces);
@@ -534,7 +530,8 @@ namespace Dune::Impl::Gmsh
 
       surfaces_.push_back(attr);
     }
-    GMSH4_ASSERT(surfaces_.size() == numSurfaces);
+    if (surfaces_.size() != numSurfaces)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << surfaces_.size() << " of " << numSurfaces << " entries for surfaces.");
 
     // volumes
     volumes_.reserve(numVolumes);
@@ -562,7 +559,8 @@ namespace Dune::Impl::Gmsh
 
       volumes_.push_back(attr);
     }
-    GMSH4_ASSERT(volumes_.size() == numVolumes);
+    if (volumes_.size() != numVolumes)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << volumes_.size() << " of " << numVolumes << " entries for volumes.");
   }
 
 
@@ -571,10 +569,10 @@ namespace Dune::Impl::Gmsh
   {
     size_type numPoints = 0, numCurves = 0, numSurfaces = 0, numVolumes = 0;
 
-    readValueBinary(input, numPoints);
-    readValueBinary(input, numCurves);
-    readValueBinary(input, numSurfaces);
-    readValueBinary(input, numVolumes);
+    readSizeBinary(input, numPoints);
+    readSizeBinary(input, numCurves);
+    readSizeBinary(input, numSurfaces);
+    readSizeBinary(input, numVolumes);
 
     // points
     points_.reserve(numPoints);
@@ -587,14 +585,15 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, attr.xyz[2]);
 
       size_type numPhysicalTags = 0;
-      readValueBinary(input, numPhysicalTags);
+      readSizeBinary(input, numPhysicalTags);
       attr.physicalTags.resize(numPhysicalTags);
       for (size_type j = 0; j < numPhysicalTags; ++j)
         readValueBinary(input, attr.physicalTags[j]);
 
       points_.push_back(attr);
     }
-    GMSH4_ASSERT(points_.size() == numPoints);
+    if (points_.size() != numPoints)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << points_.size() << " of " << numPoints << " entries for points.");
 
     // curves
     curves_.reserve(numCurves);
@@ -610,20 +609,21 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, attr.max_xyz[2]);
 
       size_type numPhysicalTags = 0;
-      readValueBinary(input, numPhysicalTags);
+      readSizeBinary(input, numPhysicalTags);
       attr.physicalTags.resize(numPhysicalTags);
       for (size_type j = 0; j < numPhysicalTags; ++j)
         readValueBinary(input, attr.physicalTags[j]);
 
       size_type numBoundingPoints = 0;
-      readValueBinary(input, numBoundingPoints);
+      readSizeBinary(input, numBoundingPoints);
       attr.boundingEntities.resize(numBoundingPoints);
       for (size_type j = 0; j < numBoundingPoints; ++j)
         readValueBinary(input, attr.boundingEntities[j]);
 
       curves_.push_back(attr);
     }
-    GMSH4_ASSERT(curves_.size() == numCurves);
+    if (curves_.size() != numCurves)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << curves_.size() << " of " << numCurves << " entries for curves.");
 
     // surfaces
     surfaces_.reserve(numSurfaces);
@@ -639,20 +639,21 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, attr.max_xyz[2]);
 
       size_type numPhysicalTags = 0;
-      readValueBinary(input, numPhysicalTags);
+      readSizeBinary(input, numPhysicalTags);
       attr.physicalTags.resize(numPhysicalTags);
       for (size_type j = 0; j < numPhysicalTags; ++j)
         readValueBinary(input, attr.physicalTags[j]);
 
       size_type numBoundingCurves = 0;
-      readValueBinary(input, numBoundingCurves);
+      readSizeBinary(input, numBoundingCurves);
       attr.boundingEntities.resize(numBoundingCurves);
       for (size_type j = 0; j < numBoundingCurves; ++j)
         readValueBinary(input, attr.boundingEntities[j]);
 
       surfaces_.push_back(attr);
     }
-    GMSH4_ASSERT(surfaces_.size() == numSurfaces);
+    if (surfaces_.size() != numSurfaces)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << surfaces_.size() << " of " << numSurfaces << " entries for surfaces.");
 
     // volumes
     volumes_.reserve(numVolumes);
@@ -668,20 +669,21 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, attr.max_xyz[2]);
 
       size_type numPhysicalTags = 0;
-      readValueBinary(input, numPhysicalTags);
+      readSizeBinary(input, numPhysicalTags);
       attr.physicalTags.resize(numPhysicalTags);
       for (size_type j = 0; j < numPhysicalTags; ++j)
         readValueBinary(input, attr.physicalTags[j]);
 
       size_type numBoundingSurfaces = 0;
-      readValueBinary(input, numBoundingSurfaces);
+      readSizeBinary(input, numBoundingSurfaces);
       attr.boundingEntities.resize(numBoundingSurfaces);
       for (size_type j = 0; j < numBoundingSurfaces; ++j)
         readValueBinary(input, attr.boundingEntities[j]);
 
       volumes_.push_back(attr);
     }
-    GMSH4_ASSERT(volumes_.size() == numVolumes);
+    if (volumes_.size() != numVolumes)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << volumes_.size() << " of " << numVolumes << " entries for volumes.");
     std::string line;
     std::getline(input, line);
   }
@@ -713,7 +715,8 @@ namespace Dune::Impl::Gmsh
 
         ghostEntities_.push_back(attr);
       }
-      GMSH4_ASSERT(ghostEntities_.size() == numGhostEntities);
+      if (ghostEntities_.size() != numGhostEntities)
+        DUNE_THROW(IOError, "Unexpected end of file: read " << ghostEntities_.size() << " of " << numGhostEntities << " entries for ghostEntities.");
     }
 
     std::getline(input, line);
@@ -748,7 +751,8 @@ namespace Dune::Impl::Gmsh
 
       partitionedPoints_.push_back(attr);
     }
-    GMSH4_ASSERT(partitionedPoints_.size() == numPoints);
+    if (partitionedPoints_.size() != numPoints)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << partitionedPoints_.size() << " of " << numPoints << " entries for partitionedPoints.");
 
     // curves
     partitionedCurves_.reserve(numCurves);
@@ -783,7 +787,8 @@ namespace Dune::Impl::Gmsh
 
       partitionedCurves_.push_back(attr);
     }
-    GMSH4_ASSERT(partitionedCurves_.size() == numCurves);
+    if (partitionedCurves_.size() != numCurves)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << partitionedCurves_.size() << " of " << numCurves << " entries for partitionedCurves.");
 
     // surfaces
     partitionedSurfaces_.reserve(numSurfaces);
@@ -818,7 +823,8 @@ namespace Dune::Impl::Gmsh
 
       partitionedSurfaces_.push_back(attr);
     }
-    GMSH4_ASSERT(partitionedSurfaces_.size() == numSurfaces);
+    if (partitionedSurfaces_.size() != numSurfaces)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << partitionedSurfaces_.size() << " of " << numSurfaces << " entries for partitionedSurfaces.");
 
     // volumes
     partitionedVolumes_.reserve(numVolumes);
@@ -853,7 +859,8 @@ namespace Dune::Impl::Gmsh
 
       partitionedVolumes_.push_back(attr);
     }
-    GMSH4_ASSERT(partitionedVolumes_.size() == numVolumes);
+    if (partitionedVolumes_.size() != numVolumes)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << partitionedVolumes_.size() << " of " << numVolumes << " entries for partitionedVolumes.");
   }
 
 
@@ -863,10 +870,10 @@ namespace Dune::Impl::Gmsh
     size_type numGhostEntities = 0;
     size_type numPoints = 0, numCurves = 0, numSurfaces = 0, numVolumes = 0;
 
-    readValueBinary(input, numPartitions_);
+    readSizeBinary(input, numPartitions_);
 
     // ghost entities
-    readValueBinary(input, numGhostEntities);
+    readSizeBinary(input, numGhostEntities);
     ghostEntities_.reserve(numGhostEntities);
     for (size_type i = 0; i < numGhostEntities; ++i) {
       GhostAttributes attr;
@@ -874,12 +881,13 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, attr.partition);
       ghostEntities_.push_back(attr);
     }
-    GMSH4_ASSERT(ghostEntities_.size() == numGhostEntities);
+    if (ghostEntities_.size() != numGhostEntities)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << ghostEntities_.size() << " of " << numGhostEntities << " entries for ghostEntities.");
 
-    readValueBinary(input, numPoints);
-    readValueBinary(input, numCurves);
-    readValueBinary(input, numSurfaces);
-    readValueBinary(input, numVolumes);
+    readSizeBinary(input, numPoints);
+    readSizeBinary(input, numCurves);
+    readSizeBinary(input, numSurfaces);
+    readSizeBinary(input, numVolumes);
 
     // points
     partitionedPoints_.reserve(numPoints);
@@ -891,7 +899,7 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, attr.parentTag);
 
       size_type numPartitions = 0;
-      readValueBinary(input, numPartitions);
+      readSizeBinary(input, numPartitions);
       attr.partitions.resize(numPartitions);
       for (size_type j = 0; j < numPartitions; ++j)
         readValueBinary(input, attr.partitions[j]);
@@ -901,14 +909,15 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, attr.xyz[2]);
 
       size_type numPhysicalTags = 0;
-      readValueBinary(input, numPhysicalTags);
+      readSizeBinary(input, numPhysicalTags);
       attr.physicalTags.resize(numPhysicalTags);
       for (size_type j = 0; j < numPhysicalTags; ++j)
         readValueBinary(input, attr.physicalTags[j]);
 
       partitionedPoints_.push_back(attr);
     }
-    GMSH4_ASSERT(partitionedPoints_.size() == numPoints);
+    if (partitionedPoints_.size() != numPoints)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << partitionedPoints_.size() << " of " << numPoints << " entries for partitionedPoints.");
 
     // curves
     partitionedCurves_.reserve(numCurves);
@@ -920,7 +929,7 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, attr.parentTag);
 
       size_type numPartitions = 0;
-      readValueBinary(input, numPartitions);
+      readSizeBinary(input, numPartitions);
       attr.partitions.resize(numPartitions);
       for (size_type j = 0; j < numPartitions; ++j)
         readValueBinary(input, attr.partitions[j]);
@@ -933,20 +942,21 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, attr.max_xyz[2]);
 
       size_type numPhysicalTags = 0;
-      readValueBinary(input, numPhysicalTags);
+      readSizeBinary(input, numPhysicalTags);
       attr.physicalTags.resize(numPhysicalTags);
       for (size_type j = 0; j < numPhysicalTags; ++j)
         readValueBinary(input, attr.physicalTags[j]);
 
       size_type numBoundingPoints = 0;
-      readValueBinary(input, numBoundingPoints);
+      readSizeBinary(input, numBoundingPoints);
       attr.boundingEntities.resize(numBoundingPoints);
       for (size_type j = 0; j < numBoundingPoints; ++j)
         readValueBinary(input, attr.boundingEntities[j]);
 
       partitionedCurves_.push_back(attr);
     }
-    GMSH4_ASSERT(partitionedCurves_.size() == numCurves);
+    if (partitionedCurves_.size() != numCurves)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << partitionedCurves_.size() << " of " << numCurves << " entries for partitionedCurves.");
 
     // surfaces
     partitionedSurfaces_.reserve(numSurfaces);
@@ -958,7 +968,7 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, attr.parentTag);
 
       size_type numPartitions = 0;
-      readValueBinary(input, numPartitions);
+      readSizeBinary(input, numPartitions);
       attr.partitions.resize(numPartitions);
       for (size_type j = 0; j < numPartitions; ++j)
         readValueBinary(input, attr.partitions[j]);
@@ -971,20 +981,21 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, attr.max_xyz[2]);
 
       size_type numPhysicalTags = 0;
-      readValueBinary(input, numPhysicalTags);
+      readSizeBinary(input, numPhysicalTags);
       attr.physicalTags.resize(numPhysicalTags);
       for (size_type j = 0; j < numPhysicalTags; ++j)
         readValueBinary(input, attr.physicalTags[j]);
 
       size_type numBoundingCurves = 0;
-      readValueBinary(input, numBoundingCurves);
+      readSizeBinary(input, numBoundingCurves);
       attr.boundingEntities.resize(numBoundingCurves);
       for (size_type j = 0; j < numBoundingCurves; ++j)
         readValueBinary(input, attr.boundingEntities[j]);
 
       partitionedSurfaces_.push_back(attr);
     }
-    GMSH4_ASSERT(partitionedSurfaces_.size() == numSurfaces);
+    if (partitionedSurfaces_.size() != numSurfaces)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << partitionedSurfaces_.size() << " of " << numSurfaces << " entries for partitionedSurfaces.");
 
     // volumes
     partitionedVolumes_.reserve(numVolumes);
@@ -996,7 +1007,7 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, attr.parentTag);
 
       size_type numPartitions = 0;
-      readValueBinary(input, numPartitions);
+      readSizeBinary(input, numPartitions);
       attr.partitions.resize(numPartitions);
       for (size_type j = 0; j < numPartitions; ++j)
         readValueBinary(input, attr.partitions[j]);
@@ -1009,20 +1020,21 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, attr.max_xyz[2]);
 
       size_type numPhysicalTags = 0;
-      readValueBinary(input, numPhysicalTags);
+      readSizeBinary(input, numPhysicalTags);
       attr.physicalTags.resize(numPhysicalTags);
       for (size_type j = 0; j < numPhysicalTags; ++j)
         readValueBinary(input, attr.physicalTags[j]);
 
       size_type numBoundingSurfaces = 0;
-      readValueBinary(input, numBoundingSurfaces);
+      readSizeBinary(input, numBoundingSurfaces);
       attr.boundingEntities.resize(numBoundingSurfaces);
       for (size_type j = 0; j < numBoundingSurfaces; ++j)
         readValueBinary(input, attr.boundingEntities[j]);
 
       partitionedVolumes_.push_back(attr);
     }
-    GMSH4_ASSERT(partitionedVolumes_.size() == numVolumes);
+    if (partitionedVolumes_.size() != numVolumes)
+      DUNE_THROW(IOError, "Unexpected end of file: read " << partitionedVolumes_.size() << " of " << numVolumes << " entries for partitionedVolumes.");
     std::string line;
     std::getline(input, line);
   }
@@ -1084,10 +1096,10 @@ namespace Dune::Impl::Gmsh
   void Gmsh4Reader<G,C,S>::readNodesBinary (std::ifstream& input)
   {
     size_type numEntityBlocks = 0;
-    readValueBinary(input, numEntityBlocks);
-    readValueBinary(input, numNodes_);
-    readValueBinary(input, minNodeTag_);
-    readValueBinary(input, maxNodeTag_);
+    readSizeBinary(input, numEntityBlocks);
+    readSizeBinary(input, numNodes_);
+    readSizeBinary(input, minNodeTag_);
+    readSizeBinary(input, maxNodeTag_);
 
     nodes_.resize(numEntityBlocks);
     for (size_type i = 0; i < numEntityBlocks; ++i) {
@@ -1097,11 +1109,11 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, entityBlock.entityDim);
       readValueBinary(input, entityBlock.entityTag);
       readValueBinary(input, entityBlock.parametric);
-      readValueBinary(input, numNodesInBlock);
+      readSizeBinary(input, numNodesInBlock);
 
       entityBlock.nodes.resize(numNodesInBlock);
       for (size_type j = 0; j < numNodesInBlock; ++j)
-        readValueBinary(input, entityBlock.nodes[j].tag);
+        readSizeBinary(input, entityBlock.nodes[j].tag);
 
       for (size_type j = 0; j < numNodesInBlock; ++j) {
         auto& node = entityBlock.nodes[j];
@@ -1171,10 +1183,10 @@ namespace Dune::Impl::Gmsh
     size_type numEntityBlocks = 0;
     size_type numElementsInBlock = 0;
 
-    readValueBinary(input, numEntityBlocks);
-    readValueBinary(input, numElements_);
-    readValueBinary(input, minElementTag_);
-    readValueBinary(input, maxElementTag_);
+    readSizeBinary(input, numEntityBlocks);
+    readSizeBinary(input, numElements_);
+    readSizeBinary(input, minElementTag_);
+    readSizeBinary(input, maxElementTag_);
 
     elements_.resize(numEntityBlocks);
     for (size_type i = 0; i < numEntityBlocks; ++i) {
@@ -1183,17 +1195,17 @@ namespace Dune::Impl::Gmsh
       readValueBinary(input, entityBlock.entityDim);
       readValueBinary(input, entityBlock.entityTag);
       readValueBinary(input, entityBlock.elementType);
-      readValueBinary(input, numElementsInBlock);
+      readSizeBinary(input, numElementsInBlock);
 
       size_type numNodes = elementType_[entityBlock.elementType];
 
       entityBlock.elements.resize(numElementsInBlock);
       for (size_type j = 0; j < numElementsInBlock; ++j) {
         auto& element = entityBlock.elements[j];
-        readValueBinary(input, element.tag);
+        readSizeBinary(input, element.tag);
         element.nodes.resize(numNodes);
         for (size_type k = 0; k < numNodes; ++k)
-          readValueBinary(input, element.nodes[k]);
+          readSizeBinary(input, element.nodes[k]);
       }
     }
     std::string line;
@@ -1245,7 +1257,7 @@ namespace Dune::Impl::Gmsh
 
 
   template <class G, class C, class S>
-  void Gmsh4Reader<G,C,S>::fillGridCreator (bool insertPieces)
+  void Gmsh4Reader<G,C,S>::fillGridCreator ()
   {
     if (!nodes_.empty())
       creator_->insertVertices(numNodes_, {minNodeTag_, maxNodeTag_}, nodes_);
@@ -1253,8 +1265,6 @@ namespace Dune::Impl::Gmsh
       std::set<int> boundaryEntities;
       creator_->insertElements(numElements_, {minElementTag_, maxElementTag_}, elements_, boundaryEntities);
     }
-    if (insertPieces)
-      creator_->insertPieces(pieces_);
   }
 
 } // end namespace Dune::Impl::Gmsh

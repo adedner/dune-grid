@@ -7,11 +7,13 @@
 #include <iosfwd>
 #include <map>
 #include <memory>
+#include <string>
+#include <type_traits>
 #include <vector>
 
 #include <dune/common/shared_ptr.hh>
 
-#include <dune/grid/io/file/gmsh/filereader.hh>
+#include <dune/grid/common/gridfactory.hh>
 #include <dune/grid/io/file/gmsh/gridcreators/continuousgridcreator.hh> // default GridCreator
 
 namespace Dune::Impl::Gmsh
@@ -25,14 +27,13 @@ namespace Dune::Impl::Gmsh
    * \tparam GridCreator  Policy type to control what to pass to a grid factory with
    *                      data given from the file. See \ref GridCreatorInterface
    *                      [ContinuousGridCreator]
-   * \tparam SizeType     Data type for indices in the .msh file. Should match in size
-   *                      the `data_size` information in the header of the .msh file.
-   *                      This type is used for the internal data in the caches.
-   *                      [std::size_t]
+   * \tparam SizeType     Data type used for indices and counts in the internal data caches.
+   *                      Binary files are read with the integer width given by the
+   *                      `data_size` entry in the header of the .msh file (4 or 8 bytes)
+   *                      and the values are converted into this type. [std::size_t]
    **/
   template <class Grid, class GridCreator = ContinuousGridCreator<Grid>, class SizeType = std::size_t>
   class Gmsh4Reader
-    : public FileReader<Grid, Gmsh4Reader<Grid, GridCreator> >
   {
     // Sections visited during the file parsing
     enum class Sections {
@@ -82,38 +83,32 @@ namespace Dune::Impl::Gmsh
      **/
     void readSerialFileFromStream (std::ifstream& input, bool fillCreator = true);
 
-    /// Read the grid from and input stream, referring to a .pro file, into the GridCreator
-    /**
-     * \param input          A STL input stream to read the Gmsh file from.
-     * \param fillCreator    If `false`, only fill internal data structures,
-     *                       if `true`, also calls \ref fillGridCreator. [true]
-     **/
-    void readParallelFileFromStream (std::ifstream& input, int rank, int size, bool fillCreator = true);
-
     /// Construct a grid using the GridCreator
     // NOTE: requires the internal data structures to be filled by an aforgoing call to read
-    void fillGridCreator (bool insertPieces = true);
+    void fillGridCreator ();
 
     /// @}
 
-    /// Return the filenames of parallel pieces
-    std::vector<std::string> const& pieces () const
-    {
-      return pieces_;
-    }
-
-#ifndef DOXYGEN
-    /// Implementation of \ref FileReader interface
-    static void fillFactoryImpl (GridFactory<Grid>& factory, std::string const& filename)
+    /// Read the grid from file with `filename` into the given GridFactory
+    static void fillFactory (GridFactory<Grid>& factory, std::string const& filename)
     {
       Gmsh4Reader reader{factory};
       reader.read(filename);
     }
-#endif
+
+    /// Read the grid from file with `filename` and return a unique_ptr to the created grid
+    static std::unique_ptr<Grid> createGridFromFile (std::string const& filename)
+    {
+      GridFactory<Grid> factory;
+      fillFactory(factory, filename);
+      return std::unique_ptr<Grid>{ factory.createGrid() };
+    }
 
   private:
     template<class T>
     void readValueBinary(std::ifstream& input, T &v);
+    // Read an unsigned integer of size `dataSize_` (the size_t of the file) and convert it into size_type
+    void readSizeBinary(std::ifstream& input, size_type& v);
     void readMeshFormat (std::ifstream& input,
                          double& version, int& file_type, int& data_size);
 
@@ -146,17 +141,9 @@ namespace Dune::Impl::Gmsh
       return result;
     }
 
-    void readString(std::istream& /*stream*/, std::string& name)
-    {
-      DUNE_THROW(Dune::NotImplemented, "Method readString() not yet implemented");
-      name = "";
-    }
-
     // clear all vectors
     void clear ()
     {
-      pieces_.clear();
-
       physicalNames_.clear();
 
       points_.clear();
@@ -180,19 +167,6 @@ namespace Dune::Impl::Gmsh
       minElementTag_ = 0;
       maxElementTag_ = 0;
       elements_.clear();
-
-      periodic_.clear();
-      ghostElements_.clear();
-      parametrization_.clear();
-      nodeData_.clear();
-      elementData_.clear();
-      elementNodeData_.clear();
-      interpolationScheme_.clear();
-    }
-
-    auto comm () const
-    {
-      return MPIHelper::getCommunication();
     }
 
   private: // structures used to store data from file
@@ -212,14 +186,6 @@ namespace Dune::Impl::Gmsh
     struct GhostAttributes;
     struct NodeAttributes;
     struct ElementAttributes;
-    struct PeriodicAttributes;
-
-    struct GhostElementAttributes {};
-    struct ParametrizationAttributes {};
-    struct NodeDataAttributes {};
-    struct ElementDataAttributes {};
-    struct ElementNodeDataAttributes {};
-    struct InterpolationSchemeAttributes {};
 
   private:
     std::shared_ptr<GridCreator> creator_ = nullptr;
@@ -227,7 +193,8 @@ namespace Dune::Impl::Gmsh
     // swap will be true if a binary msh-file has different endianness as the user's system.
     bool swap = false;
 
-    std::vector<std::string> pieces_;
+    // size in bytes of the size_t values in a binary msh-file, given by the `data_size` in the header
+    int dataSize_ = sizeof(std::size_t);
 
     // PhysicalNames section
     std::vector<PhysicalNamesAttributes> physicalNames_;
@@ -255,13 +222,6 @@ namespace Dune::Impl::Gmsh
     size_type minElementTag_ = 0;
     size_type maxElementTag_ = 0;
     std::vector<ElementAttributes> elements_;
-    std::vector<PeriodicAttributes> periodic_;
-    std::vector<GhostElementAttributes> ghostElements_;
-    std::vector<ParametrizationAttributes> parametrization_;
-    std::vector<NodeDataAttributes> nodeData_;
-    std::vector<ElementDataAttributes> elementData_;
-    std::vector<ElementNodeDataAttributes> elementNodeData_;
-    std::vector<InterpolationSchemeAttributes> interpolationScheme_;
 
     /// Map the elementType number to number of nodes
     static std::map<int, size_type> elementType_;
