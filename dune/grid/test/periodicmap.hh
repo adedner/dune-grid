@@ -11,12 +11,14 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
-#include <map>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include <dune/common/float_cmp.hh>
 #include <dune/common/ftraits.hh>
+#include <dune/common/hash.hh>
 #include <dune/common/hybridutilities.hh>
 #include <dune/common/reservedvector.hh>
 
@@ -177,13 +179,16 @@ namespace Dune {
      *
      *  Instead, the points are sorted into buckets: a point x belongs to the
      *  cell q of a regular grid of width w = 2*tolerance, with
-     *  q_i = floor(x_i / w). Cells are integer tuples, which have an exact
-     *  ordering. A stored point that equals a query point up to the tolerance
-     *  (in each component) lies in the cell of the query point or in a
-     *  neighboring cell. A query therefore searches the 3^n cells around the
-     *  cell of the query point, n the number of components, and compares the
-     *  candidates with coordinatesEqual() and an additional predicate only.
-     *  The cost of a query is O(3^n times the number of points per cell).
+     *  q_i = floor(x_i / w). Cells are integer tuples, which can be compared
+     *  and hashed exactly; the buckets are kept in a hash map indexed by the
+     *  cell (no ordering of the cells is needed). A stored point that equals a
+     *  query point up to the tolerance (in each component) lies in the cell of
+     *  the query point or in a neighboring cell. A query therefore searches
+     *  the 3^n cells around the cell of the query point, n the number of
+     *  components, and compares the candidates with coordinatesEqual() and an
+     *  additional predicate only. The expected cost of a query is O(3^n) hash
+     *  lookups plus the number of points in these cells; an insertion costs
+     *  one hash lookup (amortized).
      *
      *  \tparam Coordinate  coordinate type (a FieldVector)
      *  \tparam Value       value stored with each point
@@ -193,6 +198,15 @@ namespace Dune {
     {
       static constexpr int n = Coordinate::dimension;
       using Cell = std::array<long long, n>;
+
+      // hash of a cell, combining the hashes of its components
+      struct CellHash
+      {
+        std::size_t operator() (const Cell& cell) const
+        {
+          return hash_range(cell.begin(), cell.end());
+        }
+      };
 
     public:
       //! the field type of Coordinate, the type of the tolerance
@@ -272,7 +286,7 @@ namespace Dune {
 
       Field tolerance_;
       Field width_;
-      std::map<Cell, std::vector<std::pair<Coordinate, Value>>> buckets_;
+      std::unordered_map<Cell, std::vector<std::pair<Coordinate, Value>>, CellHash> buckets_;
     };
 
     /** \brief Whether the map moves the point x, i.e. whether x is a periodic copy
@@ -450,11 +464,30 @@ namespace Dune {
      *  codimension (Capabilities::hasEntity); for other codimensions, ghost
      *  subentities are not detected and are grouped like all other entities.
      *
+     *  Cost: the entities are visited once per element containing them; each
+     *  visit costs an expected O(1) hash lookup. Each new entity costs the
+     *  evaluation of the periodic map at its center and corners and one query
+     *  of an ApproximatePointMap. The class of an entity is stored in a hash
+     *  map (classOf() costs an expected O(1)). The classes are numbered in the
+     *  order of their first member in the element traversal of the grid view.
+     *
      *  \tparam GridView  the grid view whose entities are grouped
      */
     template<class GridView>
     class PeriodicIdentification
     {
+      // hash of a Key, combining the hashes of its components
+      struct KeyHash
+      {
+        std::size_t operator() (const std::pair<std::size_t, typename GridView::IndexSet::IndexType>& key) const
+        {
+          std::size_t seed = 0;
+          hash_combine(seed, key.first);
+          hash_combine(seed, key.second);
+          return seed;
+        }
+      };
+
     public:
       using Index = typename GridView::IndexSet::IndexType;
       //! the global geometry type index and the index of an entity
@@ -482,7 +515,9 @@ namespace Dune {
         std::vector<std::vector<Key>> groups;
         std::vector<Position> groupPositions;
         ApproximatePointMap<Coordinate, std::size_t> groupIds(tolerance);
-        std::map<Key, bool> seen;
+        std::unordered_set<Key, KeyHash> seen;
+        seen.reserve(indexSet_.size(codim));
+        classOf_.reserve(indexSet_.size(codim));
 
         for (const auto& element : elements(gridView))
         {
@@ -491,7 +526,7 @@ namespace Dune {
           for (int i = 0; i < refElement.size(codim); ++i)
           {
             const Key key = subKey(element, i, codim);
-            if (!seen.emplace(key, true).second)
+            if (!seen.insert(key).second)
               continue;
 
             // ghost entities are not identified, see the class documentation
@@ -521,8 +556,9 @@ namespace Dune {
           }
         }
 
-        for (const auto& group : groups)
-          addClass(group);
+        members_.reserve(members_.size() + groups.size());
+        for (auto& group : groups)
+          addClass(std::move(group));
       }
 
       /** \brief the key (geometry type and index) of an entity
@@ -581,16 +617,16 @@ namespace Dune {
         return partitionType;
       }
 
-      void addClass (const std::vector<Key>& keys)
+      void addClass (std::vector<Key> keys)
       {
         for (const auto& key : keys)
           classOf_[key] = members_.size();
-        members_.push_back(keys);
         hasCoincidences_ = hasCoincidences_ || (keys.size() > 1);
+        members_.push_back(std::move(keys));
       }
 
       const typename GridView::IndexSet& indexSet_;
-      std::map<Key, std::size_t> classOf_;
+      std::unordered_map<Key, std::size_t, KeyHash> classOf_;
       std::vector<std::vector<Key>> members_;
       bool hasCoincidences_ = false;
     };
