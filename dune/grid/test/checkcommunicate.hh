@@ -5,7 +5,6 @@
 #ifndef DUNE_GRID_TEST_CHECKCOMMUNICATE_HH
 #define DUNE_GRID_TEST_CHECKCOMMUNICATE_HH
 
-#include <functional>
 #include <iostream>
 #include <fstream>
 #include <vector>
@@ -79,12 +78,12 @@ namespace
  * \tparam DataVectorType  vector of values; its value_type is the communicated type
  * \tparam PeriodicMapImp  callable mapping a global coordinate to its representative
  *                         in the periodic unit cell, see dune/grid/test/periodicmap.hh;
- *                         default std::identity (no periodicity)
+ *                         default GridCheck::IdentityMap (no periodicity, inlined)
  */
 template <class IndexSetImp,
     class GlobalIdSetImp,
     class DataVectorType,
-    class PeriodicMapImp = std::identity >
+    class PeriodicMapImp = Dune::GridCheck::IdentityMap >
 class ExampleDataHandle
   : public Dune::CommDataHandleIF< ExampleDataHandle< IndexSetImp, GlobalIdSetImp, DataVectorType, PeriodicMapImp >, typename DataVectorType::value_type >
 {
@@ -234,7 +233,15 @@ public:
 
 /*******************************************************************/
 /*******************************************************************/
-template< class GridView, int cdim, class OutputStream >
+/** \brief communication check of a grid view for codim cdim and the lower codims, see checkCommunication()
+ *
+ * \tparam GridView        the grid view type
+ * \tparam cdim            the codimension to check first
+ * \tparam OutputStream    type of the stream for diagnostic messages
+ * \tparam PeriodicMapImp  type of the periodic map, see dune/grid/test/periodicmap.hh;
+ *                         the default GridCheck::IdentityMap (a non-periodic grid) is inlined
+ */
+template< class GridView, int cdim, class OutputStream, class PeriodicMapImp = Dune::GridCheck::IdentityMap >
 class CheckCommunication
 {
   typedef typename GridView :: Grid Grid;
@@ -262,7 +269,7 @@ class CheckCommunication
   const GridView &gridView_;
   const IndexSet &indexSet_;
   const int level_;
-  const Dune::GridCheck::PeriodicMap< GridView > periodicMap_;
+  const PeriodicMapImp periodicMap_;
 
   // the function, periodic w.r.t. the periodic map
   ctype f ( const CoordinateVector &x )
@@ -491,7 +498,7 @@ class CheckCommunication
     sout_ << "Test before Communication on <" << myrank << "> " << preresult << std :: endl;
     // Communicate
     typedef typename Grid :: Traits :: GlobalIdSet GlobalIdSet;
-    ExampleDataHandle< IndexSet, GlobalIdSet, ArrayType, Dune::GridCheck::PeriodicMap< GridView > >
+    ExampleDataHandle< IndexSet, GlobalIdSet, ArrayType, PeriodicMapImp >
     dh( indexSet_, gridView_.grid().globalIdSet(), cdim, data, weight, periodicMap_ );
 
     // call communication of grid
@@ -535,7 +542,7 @@ public:
    *                     unit cell, see dune/grid/test/periodicmap.hh
    */
   CheckCommunication ( const GridView &gridView, OutputStream &sout, int level,
-                       const Dune::GridCheck::PeriodicMap< GridView > &periodicMap = Dune::GridCheck::noPeriodicMap< GridView >() )
+                       const PeriodicMapImp &periodicMap = {} )
     : upwind_( -1.0 ),
       sout_( sout ),
       gridView_( gridView ),
@@ -557,19 +564,18 @@ public:
     }
 
     // for automatic testing of all codims
-    CheckCommunication< GridView, NextCodim< Grid, cdim >::v, OutputStream >
+    CheckCommunication< GridView, NextCodim< Grid, cdim >::v, OutputStream, PeriodicMapImp >
     test( gridView_, sout_, level_, periodicMap_ );
   }
 };
 
 
-template< class GridView, class OutputStream >
-class CheckCommunication< GridView, -1, OutputStream >
+template< class GridView, class OutputStream, class PeriodicMapImp >
+class CheckCommunication< GridView, -1, OutputStream, PeriodicMapImp >
 {
 public:
   //! end of the recursion over the codimensions: no check
-  CheckCommunication ( const GridView &, OutputStream &, int,
-                       const Dune::GridCheck::PeriodicMap< GridView > & = Dune::GridCheck::noPeriodicMap< GridView >() )
+  CheckCommunication ( const GridView &, OutputStream &, int, const PeriodicMapImp & = {} )
   {}
 };
 
@@ -587,32 +593,42 @@ public:
  * Failures are only reported on std::cerr (details on sout); nothing is
  * thrown, and apart from the asserts of ExampleDataHandle nothing aborts.
  *
+ * Only the periodic map is used (for the coordinates), no classes of periodic
+ * copies; hence the check takes a map, not a GridCheck::PeriodicInfo, and
+ * builds no info.
+ *
  * \tparam Grid          the grid type
  * \tparam OutputStream  type of the stream for diagnostic messages
+ * \tparam Map           type of the periodic map: a callable mapping a global
+ *                       coordinate to a global coordinate, e.g. a
+ *                       GridCheck::PeriodicMap (see GridCheck::isPeriodicMapFor)
  *
  * \param grid        the grid to check
  * \param level       the level of the level grid view to check, or a negative
  *                    number for the leaf grid view
  * \param sout        stream for diagnostic messages
  * \param periodicMap maps each coordinate to its representative in the periodic
- *                    unit cell, see dune/grid/test/periodicmap.hh
+ *                    unit cell, see dune/grid/test/periodicmap.hh (a copy is
+ *                    stored for each codimension); the default
+ *                    GridCheck::IdentityMap (a non-periodic grid) is inlined
  */
-template< class Grid, class OutputStream >
-void checkCommunication( const Grid &grid, int level, OutputStream &sout,
-                         const Dune::GridCheck::PeriodicMap< Grid > &periodicMap = Dune::GridCheck::noPeriodicMap< Grid >() )
+template< class Grid, class OutputStream, class Map = Dune::GridCheck::IdentityMap >
+void checkCommunication( const Grid &grid, int level, OutputStream &sout, const Map &periodicMap = {} )
 {
+  static_assert( Dune::GridCheck::isPeriodicMapFor< Map, Grid >,
+                 "checkCommunication: pass a periodic map, e.g. a GridCheck::PeriodicMap<Grid> (not a PeriodicInfo)" );
   if( level < 0 )
   {
     typedef typename Grid::LeafGridView GridView;
     GridView gridView = grid.leafGridView();
-    CheckCommunication< GridView, NextCodim< Grid >::v, OutputStream >
+    CheckCommunication< GridView, NextCodim< Grid >::v, OutputStream, Map >
     test( gridView, sout, level, periodicMap );
   }
   else
   {
     typedef typename Grid::LevelGridView GridView;
     GridView gridView = grid.levelGridView( level );
-    CheckCommunication< GridView, NextCodim< Grid >::v, OutputStream >
+    CheckCommunication< GridView, NextCodim< Grid >::v, OutputStream, Map >
     test( gridView, sout, level, periodicMap );
   }
 }

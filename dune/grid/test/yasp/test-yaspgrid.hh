@@ -201,34 +201,45 @@ struct YaspFactory<dim, Dune::TensorProductCoordinates<double,dim> >
  * (leaf and all levels), check_communication_correctness() (leaf),
  * checkGeometryLifetime(), checkGeometryInFather(), checkIntersectionIterator(),
  * checkAdaptRefinement() and checkPartitionType() (leaf), and writes the grid
- * to the file testID + "-output" + rank.
+ * to the file testID + "-output" + rank. checkIterators() and
+ * check_communication_correctness() on the leaf view share one periodic info,
+ * i.e. the classes of periodic copies are built once. Without a periodic map,
+ * the info is a GridCheck::IdentityPeriodicInfo and costs nothing.
  *
  * \tparam dim  the dimension of the grid
  * \tparam CC   the coordinate container of the grid
+ * \tparam Map  type of the periodic map, see GridCheck::isPeriodicMapFor
  *
  * \param testID       prefix of the output file
  * \param grid         the grid to check; ownership is taken: the grid is deleted
  * \param periodicMap  maps each coordinate to its representative in the periodic
- *                     unit cell, see yaspPeriodicMap() and dune/grid/test/periodicmap.hh
+ *                     unit cell, see yaspPeriodicMap() and dune/grid/test/periodicmap.hh;
+ *                     the default GridCheck::IdentityMap describes a non-periodic grid
  */
-template <int dim, class CC>
-void check_yasp(std::string testID, Dune::YaspGrid<dim,CC>* grid,
-                const Dune::GridCheck::PeriodicMap<Dune::YaspGrid<dim,CC> >& periodicMap
-                  = Dune::GridCheck::noPeriodicMap<Dune::YaspGrid<dim,CC> >()) {
+template <int dim, class CC, class Map = Dune::GridCheck::IdentityMap>
+void check_yasp(std::string testID, Dune::YaspGrid<dim,CC>* grid, const Map& periodicMap = {}) {
   std::cout << std::endl << "YaspGrid<" << dim << ">";
 
   gridcheck(*grid, periodicMap);
 
-  checkIterators ( grid->leafGridView(), periodicMap );
-  checkIterators ( grid->levelGridView(0), periodicMap );
+  {
+    // the classes of periodic copies of the leaf view, shared by the checks
+    // below; valid only until the grid is changed (checkAdaptRefinement)
+    const auto leafView = grid->leafGridView();
+    const auto leafInfo = Dune::GridCheck::makePeriodicInfo(leafView, periodicMap);
 
-  // check communication interface
-  checkCommunication(*grid,-1,Dune::dvverb,periodicMap);
-  for(int l=0; l<=grid->maxLevel(); ++l)
-    checkCommunication(*grid,l,Dune::dvverb,periodicMap);
+    checkIterators ( leafView, leafInfo );
+    checkIterators ( grid->levelGridView(0),
+                     Dune::GridCheck::makePeriodicInfo(grid->levelGridView(0), periodicMap) );
 
-  // check communication correctness
-  Dune::GridCheck::check_communication_correctness(grid->leafGridView(), periodicMap);
+    // check communication interface
+    checkCommunication(*grid,-1,Dune::dvverb,periodicMap);
+    for(int l=0; l<=grid->maxLevel(); ++l)
+      checkCommunication(*grid,l,Dune::dvverb,periodicMap);
+
+    // check communication correctness
+    Dune::GridCheck::check_communication_correctness(leafView, leafInfo);
+  }
 
   // check geometry lifetime
   checkGeometryLifetime( grid->leafGridView() );
@@ -238,7 +249,9 @@ void check_yasp(std::string testID, Dune::YaspGrid<dim,CC>* grid,
   checkIntersectionIterator(*grid);
   // check grid adaptation interface
   checkAdaptRefinement(*grid);
-  checkPartitionType( grid->leafGridView(), periodicMap );
+  // a new info: the grid may have changed since leafInfo was built
+  checkPartitionType( grid->leafGridView(),
+                      Dune::GridCheck::makePeriodicInfo(grid->leafGridView(), periodicMap) );
 
   std::ofstream file;
   std::ostringstream filename;

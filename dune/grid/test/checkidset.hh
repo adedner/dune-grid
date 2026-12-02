@@ -7,6 +7,7 @@
 
 #include <iostream>
 #include <map>
+#include <type_traits>
 #include <utility>
 
 #include <dune/common/hybridutilities.hh>
@@ -86,23 +87,30 @@ namespace Dune
    *   GridCheck::isPeriodicCopy()). This part is only active for a non-trivial
    *   periodic map, and only sees local coincidences, i.e. copies stored on
    *   this process; copies on other processes are checked by
-   *   check_communication_correctness().
+   *   check_communication_correctness(). For the default
+   *   GridCheck::IdentityMap it is removed at compile time.
    * - subEntity().id() and subId() return the same id.
    *
    * \tparam Grid   the grid type
    * \tparam IdSet  the type of the id set
+   * \tparam Map    type of the periodic map: a callable mapping a global
+   *                coordinate to a global coordinate, e.g. a
+   *                GridCheck::PeriodicMap (see GridCheck::isPeriodicMapFor)
    *
    * \param grid        the grid to check
    * \param idSet       the id set of grid to check (e.g. the local or global id set)
    * \param periodicMap maps each coordinate to its representative in the periodic
-   *                    unit cell, see dune/grid/test/periodicmap.hh
+   *                    unit cell, see dune/grid/test/periodicmap.hh; the default
+   *                    GridCheck::IdentityMap describes a non-periodic grid
    *
    * \throws GridError (DUNE_THROW) if a check fails
    */
-  template <class Grid, class IdSet>
-  void checkInjectivity(const Grid& grid, const IdSet& idSet,
-                        const GridCheck::PeriodicMap<Grid>& periodicMap = GridCheck::noPeriodicMap<Grid>())
+  template <class Grid, class IdSet, class Map = GridCheck::IdentityMap>
+  void checkInjectivity(const Grid& grid, const IdSet& idSet, const Map& periodicMap = {})
   {
+    static_assert(GridCheck::isPeriodicMapFor<Map, Grid>,
+                  "checkInjectivity: pass a periodic map, e.g. a GridCheck::PeriodicMap<Grid> (not a PeriodicInfo)");
+    constexpr bool identity = std::is_same_v<Map, GridCheck::IdentityMap>;
     const int dim = Grid::dimension;
 
     using IdType = typename IdSet::IdType;
@@ -126,7 +134,7 @@ namespace Dune
         IdType id;
         bool isCopy;
       };
-      GridCheck::ApproximatePointMap<GlobalCoordinate, PositionEntry> positionContainer(tolerance);
+      [[maybe_unused]] GridCheck::ApproximatePointMap<GlobalCoordinate, PositionEntry> positionContainer(tolerance);
 
       for (const auto& element: elements(gridView))
       {
@@ -165,19 +173,23 @@ namespace Dune
               // Is this a periodic copy of an entity on this level and process (or vice versa)?
               // Then both must have the same id. This only sees local coincidences; copies of
               // entities stored on other processes are checked by check_communication_correctness.
-              const bool isCopy = GridCheck::isPeriodicCopy(periodicMap, center, tolerance);
-              PositionEntry* entry = positionContainer.find(mappedCenter, [&](const PositionEntry& e) {
-                return e.codim == int(codim) && e.type == entity.type();
-              });
-              if (!entry)
-                positionContainer.insert(mappedCenter, PositionEntry{ int(codim), entity.type(), id, isCopy });
-              else
+              // The identity has no copies.
+              if constexpr (!identity)
               {
-                if ((isCopy || entry->isCopy) && entry->id != id)
-                  DUNE_THROW(GridError, "Periodic copies have different ids: entity at "
-                             << center << " (codim " << codim << ") has id " << id
-                             << ", another copy of it has id " << entry->id);
-                entry->isCopy = entry->isCopy || isCopy;
+                const bool isCopy = GridCheck::isPeriodicCopy(periodicMap, center, tolerance);
+                PositionEntry* entry = positionContainer.find(mappedCenter, [&](const PositionEntry& e) {
+                  return e.codim == int(codim) && e.type == entity.type();
+                });
+                if (!entry)
+                  positionContainer.insert(mappedCenter, PositionEntry{ int(codim), entity.type(), id, isCopy });
+                else
+                {
+                  if ((isCopy || entry->isCopy) && entry->id != id)
+                    DUNE_THROW(GridError, "Periodic copies have different ids: entity at "
+                               << center << " (codim " << codim << ") has id " << id
+                               << ", another copy of it has id " << entry->id);
+                  entry->isCopy = entry->isCopy || isCopy;
+                }
               }
 
               // While we are here: Do subEntity.id and subId return the same value?
@@ -197,17 +209,18 @@ namespace Dune
    *
    * \tparam Grid   the grid type
    * \tparam IdSet  the type of the id set
+   * \tparam Map    type of the periodic map, see checkInjectivity()
    *
    * \param grid        the grid to check
    * \param idSet       the id set of grid to check (e.g. the local or global id set)
    * \param periodicMap maps each coordinate to its representative in the periodic
-   *                    unit cell, see dune/grid/test/periodicmap.hh
+   *                    unit cell, see dune/grid/test/periodicmap.hh; the default
+   *                    GridCheck::IdentityMap describes a non-periodic grid
    *
    * \throws GridError (DUNE_THROW) if a check fails
    */
-  template <class Grid, class IdSet>
-  void checkIdSet ( const Grid &grid, const IdSet& idSet,
-                    const GridCheck::PeriodicMap<Grid>& periodicMap = GridCheck::noPeriodicMap<Grid>())
+  template <class Grid, class IdSet, class Map = GridCheck::IdentityMap>
+  void checkIdSet ( const Grid &grid, const IdSet& idSet, const Map& periodicMap = {})
   {
     checkIdType(grid,idSet);
     checkInjectivity(grid, idSet, periodicMap);

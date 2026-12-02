@@ -5,8 +5,10 @@
 #ifndef DUNE_GRID_TEST_CHECKITERATORS_HH
 #define DUNE_GRID_TEST_CHECKITERATORS_HH
 
+#include <cassert>
 #include <iostream>
 #include <map>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -37,10 +39,10 @@ struct CheckCodimIterators< GridView, codim, false >
   /** \brief print a warning that the codim iterators are not checked, as the grid has no such iterators
    *
    *  \param gridView  the grid view (unused)
-   *  \param periodicMap  the periodic map (unused), see dune/grid/test/periodicmap.hh
+   *  \param info      its periodic information (unused), see dune/grid/test/periodicmap.hh
    */
-  static void apply ( const GridView &gridView,
-                      const Dune::GridCheck::PeriodicMap< GridView > & = Dune::GridCheck::noPeriodicMap< GridView >() )
+  template< class Info = Dune::GridCheck::IdentityPeriodicInfo >
+  static void apply ( const GridView &, const Info & = {} )
   {
     std::cerr << "Warning: Not checking iterators for codimension " << codim
               << ", because the corresponding entities are not implemented." << std::endl;
@@ -56,12 +58,15 @@ struct CheckCodimIterators< GridView, codim, true >
    *  each local id once for each of its periodic copies on this process, and
    *  the iterator is a forward iterator.
    *
-   *  \param gridView     the grid view to check
-   *  \param periodicMap  maps each coordinate to its representative in the periodic
-   *                      unit cell, see dune/grid/test/periodicmap.hh
+   *  \tparam Info  GridCheck::PeriodicInfo<GridView> or GridCheck::IdentityPeriodicInfo
+   *
+   *  \param gridView  the grid view to check
+   *  \param info      the periodic information of gridView (the classes of periodic
+   *                   copies of codim are taken from it), see
+   *                   dune/grid/test/periodicmap.hh
    */
-  static void apply ( const GridView &gridView,
-                      const Dune::GridCheck::PeriodicMap< GridView > &periodicMap = Dune::GridCheck::noPeriodicMap< GridView >() );
+  template< class Info = Dune::GridCheck::IdentityPeriodicInfo >
+  static void apply ( const GridView &gridView, const Info &info = {} );
 };
 
 
@@ -77,15 +82,18 @@ class CheckIterators
 public:
   /** \brief check the iterators of all codimensions 1, ..., dimension of a grid view
    *
-   *  \param gridView     the grid view to check
-   *  \param periodicMap  maps each coordinate to its representative in the periodic
-   *                      unit cell, see dune/grid/test/periodicmap.hh
+   *  \tparam Info  GridCheck::PeriodicInfo<GridView> or GridCheck::IdentityPeriodicInfo
+   *
+   *  \param gridView  the grid view to check
+   *  \param info      the periodic information of gridView, see
+   *                   dune/grid/test/periodicmap.hh; the identifications of the
+   *                   codimensions 1, ..., dimension are taken from it
    */
-  static void apply ( const GridView &gridView,
-                      const Dune::GridCheck::PeriodicMap< GridView > &periodicMap = Dune::GridCheck::noPeriodicMap< GridView >() )
+  template< class Info = Dune::GridCheck::IdentityPeriodicInfo >
+  static void apply ( const GridView &gridView, const Info &info = {} )
   {
     std::cout << "Checking iterators for higher codimension..." << std::endl;
-    Dune::Hybrid::forEach( std::make_index_sequence< GridView::dimension >{}, [ & ]( auto i ){ CheckCodim< i+1 >::apply( gridView, periodicMap ); } );
+    Dune::Hybrid::forEach( std::make_index_sequence< GridView::dimension >{}, [ & ]( auto i ){ CheckCodim< i+1 >::apply( gridView, info ); } );
   }
 };
 
@@ -99,12 +107,13 @@ struct CheckIterators< GridView >::CheckCodim
 {
   /** \brief check the codim iterator of a grid view, see CheckCodimIterators
    *
-   *  \param gridView     the grid view to check
-   *  \param periodicMap  the periodic map, see dune/grid/test/periodicmap.hh
+   *  \param gridView  the grid view to check
+   *  \param info      the periodic information of gridView, see dune/grid/test/periodicmap.hh
    */
-  static void apply ( const GridView &gridView, const Dune::GridCheck::PeriodicMap< GridView > &periodicMap )
+  template< class Info >
+  static void apply ( const GridView &gridView, const Info &info )
   {
-    return CheckCodimIterators< GridView, codim >::apply( gridView, periodicMap );
+    return CheckCodimIterators< GridView, codim >::apply( gridView, info );
   }
 };
 
@@ -113,26 +122,32 @@ struct CheckIterators< GridView >::CheckCodim
 // -------------------------------------
 
 template< class GridView, int codim >
+template< class Info >
 inline void CheckCodimIterators< GridView, codim, true >
-::apply ( const GridView &gridView, const Dune::GridCheck::PeriodicMap< GridView > &periodicMap )
+::apply ( const GridView &gridView, const Info &info )
 {
   typedef typename GridView::Grid::Traits::LocalIdSet::IdType IdType;
+  constexpr bool identity = std::is_same_v< Info, Dune::GridCheck::IdentityPeriodicInfo >;
 
   const auto &idSet = gridView.grid().localIdSet();
+  [[maybe_unused]] const auto &indexSet = gridView.indexSet();
 
   // periodic copies of the same entity are different entities of the grid view
   // (with different indices), but they share the same id
-  const Dune::GridCheck::PeriodicIdentification< GridView > periodic( gridView, codim, periodicMap );
-  using Key = typename Dune::GridCheck::PeriodicIdentification< GridView >::Key;
+  [[maybe_unused]] const auto &periodic = info.identification( codim );
+  using Key = Dune::GridCheck::EntityKey< GridView >;
 
   std::map< IdType, int > count;
-  std::map< Key, int > keyCount;
+  // the entities visited, by key; without periodic copies (identity) visiting
+  // each id once already implies visiting each entity once, then it stays empty
+  [[maybe_unused]] std::map< Key, int > keyCount;
 
   const auto codimEnd = gridView.template end< codim >();
   for( auto it = gridView.template begin< codim >(); it != codimEnd; ++it )
   {
     ++count[ idSet.id( *it ) ];
-    ++keyCount[ periodic.key( *it ) ];
+    if constexpr( !identity )
+      ++keyCount[ Dune::GridCheck::entityKey( indexSet, *it ) ];
   }
 
   const auto elementEnd = gridView.template end< 0 >();
@@ -142,18 +157,22 @@ inline void CheckCodimIterators< GridView, codim, true >
     for( std::size_t i = 0; i < entity.subEntities(codim); ++i )
     {
       // each entity is visited exactly once ...
-      const Key key = periodic.subKey( entity, i, codim );
-      if( keyCount[ key ] != 1 )
+      int copies = 1;
+      if constexpr( !identity )
       {
-        std::cerr << "Error: Codim " << codim << " iterator"
-                  << " visited entity with index " << key.second
-                  << " " << keyCount[ key ] << " times." << std::endl;
-        assert( keyCount[ key ] == 1 );
+        const Key key = Dune::GridCheck::subEntityKey( indexSet, entity, i, codim );
+        if( keyCount[ key ] != 1 )
+        {
+          std::cerr << "Error: Codim " << codim << " iterator"
+                    << " visited entity with index " << key.second
+                    << " " << keyCount[ key ] << " times." << std::endl;
+          assert( keyCount[ key ] == 1 );
+        }
+        copies = periodic.members( periodic.classOf( key ) ).size();
       }
 
       // ... and so is each id, once for each periodic copy on this process
       IdType id = idSet.subId( entity, i, codim );
-      const int copies = periodic.members( periodic.classOf( key ) ).size();
       if( count[ id ] != copies )
       {
         std::cerr << "Error: Codim " << codim << " iterator"
@@ -189,17 +208,32 @@ inline void CheckCodimIterators< GridView, codim, true >
  * (no effect with NDEBUG); a failure of the forward iterator concept throws
  * a Dune::Exception (DUNE_THROW). This function is not called by gridcheck().
  *
- * \tparam GridView   the grid view type
+ * With the default info (GridCheck::IdentityPeriodicInfo, a non-periodic
+ * grid) the bookkeeping of periodic copies is removed at compile time: each
+ * id must be visited once, as without periodic information.
  *
- * \param gridView    the grid view to check
- * \param periodicMap maps each coordinate to its representative in the periodic
- *                    unit cell, see dune/grid/test/periodicmap.hh
+ * \tparam GridView  the grid view type
+ * \tparam Info      GridCheck::PeriodicInfo<GridView> or GridCheck::IdentityPeriodicInfo
+ *
+ * \param gridView  the grid view to check
+ * \param info      the periodic information of gridView, see
+ *                  dune/grid/test/periodicmap.hh; the classes of periodic
+ *                  copies of the codimensions 1, ..., dimension are taken
+ *                  from it, so that other checks of the same grid view can
+ *                  share them
+ *
+ * \pre A PeriodicInfo must have been built for gridView (asserted, see
+ *      GridCheck::PeriodicInfo::belongsTo()) and must describe its current
+ *      state (no adaptation or load balancing since it was built).
  */
-template< class GridView >
-inline void checkIterators ( const GridView &gridView,
-                             const Dune::GridCheck::PeriodicMap< GridView > &periodicMap = Dune::GridCheck::noPeriodicMap< GridView >() )
+template< class GridView, class Info = Dune::GridCheck::IdentityPeriodicInfo >
+inline void checkIterators ( const GridView &gridView, const Info &info = {} )
 {
-  CheckIterators< GridView >::apply( gridView, periodicMap );
+  static_assert( Dune::GridCheck::isPeriodicInfoFor< Info, GridView >,
+                 "checkIterators: pass a GridCheck::PeriodicInfo<GridView> or a GridCheck::IdentityPeriodicInfo"
+                 " (not a PeriodicMap; construct a PeriodicInfo(gridView, periodicMap))" );
+  assert( info.belongsTo( gridView ) );
+  CheckIterators< GridView >::apply( gridView, info );
 }
 
 #endif // DUNE_GRID_TEST_CHECKITERATORS_HH

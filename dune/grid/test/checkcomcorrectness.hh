@@ -5,10 +5,12 @@
 #ifndef DUNE_GRID_TEST_CHECKCOMMCORRECTNESS_HH
 #define DUNE_GRID_TEST_CHECKCOMMCORRECTNESS_HH
 
+#include <cassert>
 #include <functional>
 #include <iostream>
 #include <fstream>
 #include <sstream>
+#include <type_traits>
 #include <unordered_set>
 #include <unordered_map>
 
@@ -176,10 +178,15 @@ namespace Dune {
         std::size_t _errors = 0;
       };
 
-      //! Communicates the (mapped) entity centers and checks partition types, centers and the numbers of writes and reads
-      template<typename GV>
+      /** \brief Communicates the (mapped) entity centers and checks partition types, centers and the numbers of writes and reads
+       *
+       * \tparam GV   the grid view type
+       * \tparam Map  the type of the periodic map, see PeriodicMap; the default
+       *              IdentityMap (a non-periodic grid) is inlined
+       */
+      template<typename GV, typename Map = IdentityMap>
       struct CommunicationTestDataHandle
-        : public Dune::CommDataHandleIF<CommunicationTestDataHandle<GV>,
+        : public Dune::CommDataHandleIF<CommunicationTestDataHandle<GV, Map>,
                                   typename GV::template Codim<0>::Geometry::GlobalCoordinate>
       {
         using ctype = typename GV::ctype;
@@ -279,8 +286,19 @@ namespace Dune {
             }
         }
 
+        /** \brief construct the data handle
+         *
+         * \param gv              the grid view to communicate on
+         * \param codim           the codimension of the communicated entities
+         * \param allowed_writes  the partition types of the entities that may send
+         * \param allowed_reads   the partition types of the entities that may receive
+         * \param coords          the centers of the entities, indexed by a
+         *                        MultipleCodimMultipleGeomTypeMapper of codim;
+         *                        must outlive the data handle
+         * \param periodicMap     the periodic map applied to the centers (a copy is stored)
+         */
         CommunicationTestDataHandle(GV gv, int codim, const std::unordered_set<Dune::PartitionType>& allowed_writes, const std::unordered_set<Dune::PartitionType>& allowed_reads, const std::vector<typename GV::template Codim<0>::Geometry::GlobalCoordinate>& coords,
-                                    const PeriodicMap<GV>& periodicMap = noPeriodicMap<GV>())
+                                    const Map& periodicMap = {})
           : _gv(gv)
           , _codim(codim)
           , _mapper(gv, CodimLayout{_codim})
@@ -302,7 +320,7 @@ namespace Dune {
         mutable std::vector<std::size_t> _writes;
         const std::vector<typename GV::template Codim<0>::Geometry::GlobalCoordinate>& _coords;
         const ctype _tolerance;
-        const PeriodicMap<GV> _periodicMap;
+        const Map _periodicMap;
         mutable std::ostringstream _log;
 
       };
@@ -311,14 +329,19 @@ namespace Dune {
        *
        * See check_communication_correctness() for the list of checks.
        *
-       * \param gv           the grid view to check
-       * \param codim        the codimension to check
-       * \param periodicMap  maps each coordinate to its representative in the periodic
-       *                     unit cell, see dune/grid/test/periodicmap.hh
+       * \tparam Info  PeriodicInfo<GV> or IdentityPeriodicInfo
+       *
+       * \param gv     the grid view to check
+       * \param codim  the codimension to check
+       * \param info   the periodic information of gv, see check_communication_correctness()
        */
-      template<typename GV, int cd>
-      void check_communication_correctness_do(GV gv, Codim<cd> codim, const PeriodicMap<GV>& periodicMap)
+      template<typename GV, int cd, typename Info = IdentityPeriodicInfo>
+      void check_communication_correctness_do(const GV& gv, Codim<cd> codim, const Info& info = {})
       {
+        // the periodic map; for IdentityPeriodicInfo an empty IdentityMap, which is inlined
+        const auto& periodicMap = info.periodicMap();
+        using Map = std::decay_t<decltype(periodicMap)>;
+
         if (gv.grid().comm().rank() == 0)
           {
             std::cout << "Checking codim " << cd << std::endl;
@@ -335,7 +358,7 @@ namespace Dune {
         // whether this process stores several copies of an entity, i.e. is
         // its own neighbor across a periodic boundary (a copy whose original
         // is stored on another process does not count)
-        const bool hasLocalCoincidences = PeriodicIdentification<GV>(gv, cd, periodicMap).hasCoincidences();
+        const bool hasLocalCoincidences = info.identification(cd).hasCoincidences();
 
         // start by counting entities by partition type and storing entity positions
         for (const auto& e : entities(gv,codim))
@@ -408,7 +431,7 @@ namespace Dune {
           PTSet writers({InteriorEntity,BorderEntity});
           PTSet readers({InteriorEntity,BorderEntity,OverlapEntity,FrontEntity,GhostEntity});
 
-          CommunicationTestDataHandle<GV> dh(gv,codim,writers,readers,coords,periodicMap);
+          CommunicationTestDataHandle<GV,Map> dh(gv,codim,writers,readers,coords,periodicMap);
           gv.communicate(dh,InteriorBorder_All_Interface,ForwardCommunication);
 
         }
@@ -418,7 +441,7 @@ namespace Dune {
           PTSet writers({InteriorEntity,BorderEntity,OverlapEntity,FrontEntity,GhostEntity});
           PTSet readers({InteriorEntity,BorderEntity});
 
-          CommunicationTestDataHandle<GV> dh(gv,codim,writers,readers,coords,periodicMap);
+          CommunicationTestDataHandle<GV,Map> dh(gv,codim,writers,readers,coords,periodicMap);
           gv.communicate(dh,InteriorBorder_All_Interface,BackwardCommunication);
 
         }
@@ -428,7 +451,7 @@ namespace Dune {
           PTSet writers({InteriorEntity,BorderEntity});
           PTSet readers({InteriorEntity,BorderEntity});
 
-          CommunicationTestDataHandle<GV> dh(gv,codim,writers,readers,coords,periodicMap);
+          CommunicationTestDataHandle<GV,Map> dh(gv,codim,writers,readers,coords,periodicMap);
           gv.communicate(dh,InteriorBorder_InteriorBorder_Interface,ForwardCommunication);
           dh.verify(
             codim,
@@ -442,42 +465,25 @@ namespace Dune {
         }
       }
 
-      // Need a forward declaration here
-      template<typename GV, int cd>
-      void check_communication_correctness_iter(GV gv, Codim<cd> codim, const PeriodicMap<GV>& periodicMap);
-
-      // Statically iterate over all codimensions
-      //! end of the iteration over the codimensions (cd == dimension+1)
-      template<typename GV, int cd>
-      void check_communication_correctness_iter(GV, Codim<cd>, const PeriodicMap<GV>&, std::true_type, std::true_type) {}
-      //! end of the iteration over the codimensions (cd == dimension+1)
-      template<typename GV, int cd>
-      void check_communication_correctness_iter(GV, Codim<cd>, const PeriodicMap<GV>&, std::false_type, std::true_type) {}
-
-      //! check codim cd (the grid has entities of this codim), then continue with cd+1
-      template<typename GV, int cd>
-      void check_communication_correctness_iter(GV gv, Codim<cd> codim, const PeriodicMap<GV>& periodicMap, std::true_type, std::false_type) {
-        check_communication_correctness_do(gv, codim, periodicMap);
-        check_communication_correctness_iter (gv, Codim<cd+1>(), periodicMap);
-      }
-      //! skip codim cd (the grid has no entities of this codim) and continue with cd+1
-      template<typename GV, int cd>
-      void check_communication_correctness_iter(GV gv, Codim<cd> codim, const PeriodicMap<GV>& periodicMap, std::false_type, std::false_type) {
-        check_communication_correctness_iter (gv, Codim<cd+1>(), periodicMap);
-      }
-
       /** \brief Check the codims cd, ..., dimension of a grid view for which the grid has entities
        *
-       * \param gv           the grid view to check
-       * \param codim        the first codimension to check
-       * \param periodicMap  maps each coordinate to its representative in the periodic
-       *                     unit cell, see dune/grid/test/periodicmap.hh
+       * Codimensions without entities (Capabilities::hasEntity) are skipped.
+       *
+       * \tparam Info  PeriodicInfo<GV> or IdentityPeriodicInfo
+       *
+       * \param gv     the grid view to check
+       * \param codim  the first codimension to check
+       * \param info   the periodic information of gv, see check_communication_correctness()
        */
-      template<typename GV, int cd>
-      void check_communication_correctness_iter(GV gv, Codim<cd> codim, const PeriodicMap<GV>& periodicMap) {
-        check_communication_correctness_iter (gv, codim, periodicMap,
-              std::integral_constant<bool, Dune::Capabilities::hasEntity<typename GV::Grid, cd>::v>(),
-              std::integral_constant<bool, cd == GV::dimension + 1>());
+      template<typename GV, int cd, typename Info = IdentityPeriodicInfo>
+      void check_communication_correctness_iter(const GV& gv, Codim<cd> codim, const Info& info = {})
+      {
+        if constexpr (cd <= GV::dimension)
+        {
+          if constexpr (Dune::Capabilities::hasEntity<typename GV::Grid, cd>::v)
+            check_communication_correctness_do(gv, codim, info);
+          check_communication_correctness_iter(gv, Codim<cd+1>(), info);
+        }
       }
 
       /** \brief Check the correctness of the communication on a grid view, starting with codim 0
@@ -505,16 +511,31 @@ namespace Dune {
        * CommunicationTestDataHandle print the collected debug output first, an
        * id mismatch is printed on std::cerr.
        *
-       * \tparam GV         the grid view type
+       * With the default info (IdentityPeriodicInfo, a non-periodic grid) the
+       * periodic map is the inlined IdentityMap and there are no local
+       * coincidences (known at compile time); no identification is built.
        *
-       * \param gv          the grid view to check
-       * \param periodicMap maps each coordinate to its representative in the periodic
-       *                    unit cell, see dune/grid/test/periodicmap.hh
+       * \tparam GV    the grid view type
+       * \tparam Info  PeriodicInfo<GV> or IdentityPeriodicInfo
+       *
+       * \param gv    the grid view to check
+       * \param info  the periodic information of gv, see dune/grid/test/periodicmap.hh;
+       *              the periodic map and the classes of periodic copies (used to
+       *              detect local coincidences) are taken from it, so that other
+       *              checks of the same grid view can share them
+       *
+       * \pre A PeriodicInfo must have been built for gv (asserted, see
+       *      PeriodicInfo::belongsTo()) and must describe its current state (no
+       *      adaptation or load balancing since it was built).
        */
-      template<typename GV>
-      void check_communication_correctness(GV gv, const PeriodicMap<GV>& periodicMap = noPeriodicMap<GV>())
+      template<typename GV, typename Info = IdentityPeriodicInfo>
+      void check_communication_correctness(const GV& gv, const Info& info = {})
       {
-        check_communication_correctness_iter (gv, Codim<0>(), periodicMap);
+        static_assert(isPeriodicInfoFor<Info, GV>,
+                      "check_communication_correctness: pass a GridCheck::PeriodicInfo<GV> or a GridCheck::IdentityPeriodicInfo"
+                      " (not a PeriodicMap; construct a PeriodicInfo(gv, periodicMap))");
+        assert(info.belongsTo(gv));
+        check_communication_correctness_iter(gv, Codim<0>(), info);
       }
 
   } // namespace GridCheck

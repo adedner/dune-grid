@@ -6,12 +6,14 @@
 #ifndef DUNE_GRID_TEST_CHECKPARTITION_HH
 #define DUNE_GRID_TEST_CHECKPARTITION_HH
 
+#include <cassert>
 #include <cstddef>
 
 #include <bitset>
 #include <set>
 #include <map>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 #include <dune/common/exceptions.hh>
@@ -448,33 +450,49 @@ private:
  * Only local coincidences are checked; copies on other processes are not
  * visible here. A codimension without local coincidences is not checked
  * further; codimensions without entities (Capabilities::hasEntity) are
- * skipped.
+ * skipped. With the default info (GridCheck::IdentityPeriodicInfo, a
+ * non-periodic grid) there are no coincidences and the function does nothing
+ * (decided at compile time).
  *
- * \tparam GridView   the grid view type
+ * \tparam GridView  the grid view type
+ * \tparam Info      GridCheck::PeriodicInfo<GridView> or GridCheck::IdentityPeriodicInfo
  *
- * \param gridView    the grid view to check
- * \param periodicMap maps each coordinate to its representative in the periodic
- *                    unit cell, see dune/grid/test/periodicmap.hh
+ * \param gridView  the grid view to check
+ * \param info      the periodic information of gridView, see
+ *                  GridCheck::PeriodicInfo; the classes of periodic copies are
+ *                  taken from it
+ *
+ * \pre A PeriodicInfo must have been built for gridView (asserted, see
+ *      GridCheck::PeriodicInfo::belongsTo()) and must describe its current
+ *      state (no adaptation or load balancing since it was built).
  *
  * \throws Dune::GridError (DUNE_THROW) if a check fails
  */
-template< class GridView >
-inline void checkPeriodicPartitionTypes ( const GridView &gridView,
-                                          const Dune::GridCheck::PeriodicMap< GridView > &periodicMap )
+template< class GridView, class Info = Dune::GridCheck::IdentityPeriodicInfo >
+inline void checkPeriodicPartitionTypes ( [[maybe_unused]] const GridView &gridView,
+                                          [[maybe_unused]] const Info &info = {} )
 {
+  static_assert( Dune::GridCheck::isPeriodicInfoFor< Info, GridView >,
+                 "checkPeriodicPartitionTypes: pass a GridCheck::PeriodicInfo<GridView> or a GridCheck::IdentityPeriodicInfo"
+                 " (not a PeriodicMap; construct a PeriodicInfo(gridView, periodicMap))" );
+  assert( info.belongsTo( gridView ) );
+
+  // without periodic information (identity) there are no periodic copies
+  constexpr bool identity = std::is_same_v< Info, Dune::GridCheck::IdentityPeriodicInfo >;
   Dune::Hybrid::forEach( std::make_index_sequence< GridView::dimension+1 >{}, [ & ]( auto codim )
   {
-    if constexpr( Dune::Capabilities::hasEntity< typename GridView::Grid, codim >::v )
+    if constexpr( !identity && Dune::Capabilities::hasEntity< typename GridView::Grid, codim >::v )
     {
-      typedef Dune::GridCheck::PeriodicIdentification< GridView > Identification;
-      const Identification periodic( gridView, codim, periodicMap );
+      const auto &periodic = info.identification( codim );
       if( !periodic.hasCoincidences() )
         return;
 
-      std::map< typename Identification::Key, Dune::PartitionType > partitionType;
+      const auto &indexSet = gridView.indexSet();
+      std::map< Dune::GridCheck::EntityKey< GridView >, Dune::PartitionType > partitionType;
       for( const auto &element : elements( gridView ) )
         for( unsigned int i = 0; i < element.subEntities( codim ); ++i )
-          partitionType[ periodic.subKey( element, i, codim ) ] = element.template subEntity< codim >( i ).partitionType();
+          partitionType[ Dune::GridCheck::subEntityKey( indexSet, element, i, codim ) ]
+            = element.template subEntity< codim >( i ).partitionType();
 
       for( std::size_t c = 0; c < periodic.size(); ++c )
       {
@@ -493,7 +511,6 @@ inline void checkPeriodicPartitionTypes ( const GridView &gridView,
   } );
 }
 
-
 /** \brief check the partition types and the communication interfaces of a grid view
  *
  * Checks the partition types of the periodic copies on this process
@@ -501,21 +518,32 @@ inline void checkPeriodicPartitionTypes ( const GridView &gridView,
  * partition iterators (all partitions except All_Partition) against the partition types of the
  * subentities of all elements (CheckPartitionType), and which entities send
  * and receive data in the communication interfaces (CheckPartitionDataHandle).
- * The periodic map only affects the check of the periodic copies. The other
- * failures are only printed (on std::cerr or std::cout), nothing is thrown.
- * This function is not called by gridcheck().
+ * The periodic information only affects the check of the periodic copies,
+ * which is removed at compile time for the default
+ * GridCheck::IdentityPeriodicInfo. The other failures are only printed (on
+ * std::cerr or std::cout), nothing is thrown. This function is not called by
+ * gridcheck().
  *
- * \tparam GridView   the grid view type
+ * \tparam GridView  the grid view type
+ * \tparam Info      GridCheck::PeriodicInfo<GridView> or GridCheck::IdentityPeriodicInfo
  *
- * \param gridView    the grid view to check
- * \param periodicMap maps each coordinate to its representative in the periodic
- *                    unit cell, see dune/grid/test/periodicmap.hh
+ * \param gridView  the grid view to check
+ * \param info      the periodic information of gridView, see
+ *                  dune/grid/test/periodicmap.hh; the classes of periodic
+ *                  copies are taken from it, so that other checks of the same
+ *                  grid view can share them
+ *
+ * \pre A PeriodicInfo must have been built for gridView (asserted, see
+ *      GridCheck::PeriodicInfo::belongsTo()) and must describe its current
+ *      state (no adaptation or load balancing since it was built).
  */
-template< class GridView >
-inline void checkPartitionType ( const GridView &gridView,
-                                 const Dune::GridCheck::PeriodicMap< GridView > &periodicMap = Dune::GridCheck::noPeriodicMap< GridView >() )
+template< class GridView, class Info = Dune::GridCheck::IdentityPeriodicInfo >
+inline void checkPartitionType ( const GridView &gridView, const Info &info = {} )
 {
-  checkPeriodicPartitionTypes( gridView, periodicMap );
+  static_assert( Dune::GridCheck::isPeriodicInfoFor< Info, GridView >,
+                 "checkPartitionType: pass a GridCheck::PeriodicInfo<GridView> or a GridCheck::IdentityPeriodicInfo"
+                 " (not a PeriodicMap; construct a PeriodicInfo(gridView, periodicMap))" );
+  checkPeriodicPartitionTypes( gridView, info );
 
   CheckPartitionType< GridView, Dune::Interior_Partition >::apply( gridView );
   CheckPartitionType< GridView, Dune::InteriorBorder_Partition >::apply( gridView );
