@@ -34,6 +34,11 @@ SPDX-License-Identifier: LicenseRef-GPL-2.0-only-with-DUNE-exception
   no matter whether they have been visited by direct iteration, or as subentity of a grid
   element. This is now checked for all codimensions and partition types.
 
+- The grid checks in `dune/grid/test` can check grids that store periodic copies of entities,
+  e.g. a periodic `YaspGrid`, also on a single process. The periodicity is passed as an optional
+  argument, see `dune/grid/test/periodicmap.hh`; without it the checks behave as before, except
+  that `checkPartitionType` now identifies entities by their index instead of their id.
+
 - Fix the index of `YaspGrid` entities of codimension 0 < c < dim obtained by partition
   iterators (interior, interior-border, overlap). In parallel and for periodic grids they
   could return the index of a different entity; now every partition iterator returns the
